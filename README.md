@@ -69,8 +69,10 @@ Run the tests with `npm --prefix tests test` (emulators must be running for the 
 2. **Web config.** Copy `web/.env.example` to `web/.env.production.local` and fill it in.
    Set `VITE_SUPPORT_EMAIL` and `VITE_LEGAL_NAME` so the legal pages show your details.
 3. **Server config.** Copy `functions/.env.example` to `functions/.env.<project-id>`.
-   Check with Paystack that your account can charge in USD; otherwise set
-   `BILLING_CURRENCY=GHS` and adjust prices in `shared/billing.ts`.
+   Prices are shown in USD and charged in Ghana cedis (`BILLING_CURRENCY=GHS`, the default).
+   The conversion uses the day's market rate (from open.er-api.com, cached 12 hours). To pin a
+   rate instead, set `USD_EXCHANGE_RATE`, e.g. `12.5`. Each subscriber keeps renewing at the
+   cedi amount they signed up for.
 4. **Paystack secret.** Generate a fresh secret key in the Paystack dashboard and store it
    only in Secret Manager:
    ```bash

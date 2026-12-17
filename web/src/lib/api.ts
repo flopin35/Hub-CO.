@@ -3,6 +3,14 @@ import { functions } from './firebase';
 import type { Role } from '@shared/roles';
 import type { PlanId } from '@shared/billing';
 
+export interface BillingQuote {
+  currency: string;
+  rate: number;
+  source: 'none' | 'fixed' | 'market' | 'test';
+  asOf: number;
+  amounts: Record<PlanId, number>;
+}
+
 function call<I, O>(name: string) {
   const fn = httpsCallable<I, O>(functions, name);
   return async (data: I) => (await fn(data)).data;
@@ -21,6 +29,7 @@ export const api = {
   deleteChannel: call<{ companyId: string; channelId: string }, { ok: true }>('deleteChannel'),
   deleteCompany: call<{ companyId: string }, { ok: true }>('deleteCompany'),
   deleteAccount: call<Record<string, never>, { ok: true }>('deleteAccount'),
+  billingQuote: call<Record<string, never>, BillingQuote>('billingQuote'),
   startCheckout: call<{ companyId: string; planId: PlanId }, { url: string; reference: string }>('startCheckout'),
   verifyCheckout: call<{ reference: string }, { status: string; companyId: string }>('verifyCheckout'),
   cancelSubscription: call<{ companyId: string }, { ok: true }>('cancelSubscription'),

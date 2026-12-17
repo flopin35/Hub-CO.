@@ -24,7 +24,7 @@ const FAQ = [
   },
   {
     q: 'How do we pay?',
-    a: 'Through Paystack, with a card or mobile money. Plans renew automatically and you can turn renewal off at any time.',
+    a: 'Through Paystack, with a card or mobile money. Prices are shown in US dollars and charged in Ghana cedis at the day’s exchange rate; you see the exact cedi amount before you pay. Plans renew automatically and you can turn renewal off at any time.',
   },
   {
     q: 'Does it work on phones?',
@@ -210,7 +210,7 @@ export default function Landing() {
               })}
             </div>
             <p className="l-fine" style={{ textAlign: 'center', marginTop: 18 }}>
-              Prices in US dollars. {VAT_LABEL} ({Math.round(DEFAULT_VAT_RATE * 100)}%) is added at checkout. Pay by card or mobile money through Paystack.
+              Prices in US dollars. {VAT_LABEL} ({Math.round(DEFAULT_VAT_RATE * 100)}%) is added at checkout. Charged in Ghana cedis at the day’s exchange rate, by card or mobile money through Paystack.
             </p>
           </div>
         </section>

@@ -41,6 +41,21 @@ export function planBlurb(plan: Plan): string {
   return plan.blurb;
 }
 
+/**
+ * Paystack charges in the account's currency (Ghana cedis by default) while prices are
+ * shown in US dollars. Converts a USD amount in cents to pesewas, rounded to whole cedis.
+ */
+export function toLocalMinor(usdCents: number, rate: number): number {
+  return Math.round((usdCents * rate) / 100) * 100;
+}
+
+export function formatMoney(minor: number, currency: string): string {
+  if (currency === 'USD') return formatUsd(minor);
+  const whole = minor % 100 === 0;
+  const n = (minor / 100).toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 });
+  return currency === 'GHS' ? `GH₵${n}` : `${n} ${currency}`;
+}
+
 export function formatUsd(cents: number): string {
   const whole = cents % 100 === 0;
   return '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 });

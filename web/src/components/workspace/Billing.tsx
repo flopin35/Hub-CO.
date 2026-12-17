@@ -1,8 +1,8 @@
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { DEFAULT_VAT_RATE, PLANS, VAT_LABEL, formatUsd, hasAccess, planBlurb, planById, priceBreakdown, type PlanId } from '@shared/billing';
-import { api } from '../../lib/api';
+import { DEFAULT_VAT_RATE, PLANS, VAT_LABEL, formatMoney, formatUsd, hasAccess, planBlurb, planById, priceBreakdown, type PlanId } from '@shared/billing';
+import { api, type BillingQuote } from '../../lib/api';
 import { db } from '../../lib/firebase';
 import { friendlyError } from '../../lib/errors';
 import { fmtDate } from '../../lib/format';
@@ -18,6 +18,7 @@ interface Payment {
   id: string;
   amount: number;
   currency: string;
+  usdTotal: number | null;
   planId: PlanId;
   paidAt: number;
 }
@@ -59,6 +60,8 @@ export function Billing() {
   const active = hasAccess(plan);
   const selected = planById(choice)!;
   const b = priceBreakdown(selected, VAT);
+  const [quote, setQuote] = useState<BillingQuote | null>(null);
+  const local = quote && quote.currency !== 'USD' ? quote.amounts[choice] : null;
 
   useEffect(() => {
     if (params.get('paid')) {
@@ -79,6 +82,7 @@ export function Billing() {
               id: d.id,
               amount: d.get('amount'),
               currency: d.get('currency'),
+              usdTotal: d.get('usdTotal') ?? null,
               planId: d.get('planId'),
               paidAt: d.get('paidAt')?.toMillis?.() ?? 0,
             })),
@@ -87,6 +91,14 @@ export function Billing() {
       ),
     [ws.companyId],
   );
+
+  useEffect(() => {
+    let live = true;
+    api.billingQuote({}).then((q) => live && setQuote(q), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   async function checkout() {
     setBusy(true);
@@ -199,6 +211,21 @@ export function Billing() {
               <span>{formatUsd(b.total)}</span>
             </div>
           </div>
+          {local != null && quote && (
+            <p className="hint fx-note">
+              Paystack charges this in {quote.currency === 'GHS' ? 'Ghana cedis' : quote.currency}:{' '}
+              <b>{formatMoney(local, quote.currency)}</b> at $1 = {formatMoney(Math.round(quote.rate * 100), quote.currency)}
+              {quote.source === 'market' ? ', today’s rate' : ''}. Renewals charge the same amount.
+              {quote.source === 'market' && (
+                <>
+                  {' '}
+                  <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">
+                    Rates by Exchange Rate API
+                  </a>
+                </>
+              )}
+            </p>
+          )}
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 18, flexWrap: 'wrap' }}>
             <button className="btn btn-primary btn-lg" onClick={checkout} disabled={busy}>
               {busy && <span className="spinner" />}
@@ -230,7 +257,13 @@ export function Billing() {
                   <td>{fmtDate(p.paidAt)}</td>
                   <td>{planById(p.planId)?.name ?? p.planId}</td>
                   <td style={{ textAlign: 'right' }}>
-                    {p.currency === 'USD' ? formatUsd(p.amount) : `${(p.amount / 100).toFixed(2)} ${p.currency}`}
+                    {p.currency !== 'USD' && p.usdTotal ? (
+                      <>
+                        {formatUsd(p.usdTotal)} <span className="hint">({formatMoney(p.amount, p.currency)})</span>
+                      </>
+                    ) : (
+                      formatMoney(p.amount, p.currency)
+                    )}
                   </td>
                 </tr>
               ))}

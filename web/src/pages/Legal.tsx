@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Logo } from '../components/Logo';
 import { TRIAL_DAYS, VAT_LABEL } from '@shared/billing';
 
-const SUPPORT = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined) || 'support@hubco.app';
+const SUPPORT = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined) || 'flopindipping@gmail.com';
 const OPERATOR = (import.meta.env.VITE_LEGAL_NAME as string | undefined) || 'Hub CO';
 const UPDATED = '17 December 2026';
 
@@ -125,8 +125,8 @@ function Terms() {
       <ul>
         <li>Every new company gets a {TRIAL_DAYS}-day free trial. No payment details are needed for the trial.</li>
         <li>
-          Plans cost US$24 per month, US$150 per 6 months, or US$300 per year, per company, plus {VAT_LABEL} at the rate in force. Prices may be shown or charged in another currency
-          by our payment provider.
+          Plans cost US$24 per month, US$150 per 6 months, or US$300 per year, per company, plus {VAT_LABEL} at the rate in force. Payments are charged in Ghana cedis through Paystack, converted at the
+          exchange rate on the day you subscribe; the exact cedi amount is shown before you pay, and renewals charge that same cedi amount.
         </li>
         <li>Plans renew automatically until the owner turns renewal off. Access continues until the end of the period already paid for.</li>
         <li>If a plan ends, members can still read existing messages but cannot send new ones until the plan is renewed.</li>

@@ -2432,3 +2432,11 @@ svg {
   gap: 10px;
   margin-top: 24px;
 }
+.fx-note {
+  margin-top: 10px;
+}
+.fx-note a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

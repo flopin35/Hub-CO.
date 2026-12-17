@@ -10,7 +10,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import * as crypto from 'node:crypto';
 import { assignableRoles, can, isRole, outranks, type Role } from '../../shared/roles';
-import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, planById, priceBreakdown, type PlanId } from '../../shared/billing';
+import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, planById, priceBreakdown, toLocalMinor, type Plan, type PlanId } from '../../shared/billing';
 
 initializeApp();
 setGlobalOptions({ region: 'europe-west1', maxInstances: 20 });
@@ -19,7 +19,9 @@ const db = getFirestore();
 const PAYSTACK_SECRET = defineSecret('PAYSTACK_SECRET_KEY');
 const APP_URL = defineString('APP_URL', { default: 'http://localhost:5173' });
 const VAT_RATE = defineString('VAT_RATE', { default: String(DEFAULT_VAT_RATE) });
-const CURRENCY = defineString('BILLING_CURRENCY', { default: 'USD' });
+const CURRENCY = defineString('BILLING_CURRENCY', { default: 'GHS' });
+// Fixed USD to local currency rate, e.g. "12.5". Leave empty to use the day's market rate.
+const FX_RATE = defineString('USD_EXCHANGE_RATE', { default: '' });
 
 const DAY = 86_400_000;
 
@@ -415,11 +417,55 @@ function vatRate() {
   return Number.isFinite(r) && r >= 0 && r < 1 ? r : DEFAULT_VAT_RATE;
 }
 
+type Fx = { currency: string; rate: number; source: 'none' | 'fixed' | 'market' | 'test'; asOf: number };
+
+/** The USD to billing-currency rate: fixed by config, or the market rate refreshed every 12 hours. */
+async function exchangeRate(): Promise<Fx> {
+  const currency = CURRENCY.value().toUpperCase();
+  if (currency === 'USD') return { currency, rate: 1, source: 'none', asOf: Date.now() };
+  const fixed = Number(FX_RATE.value());
+  if (Number.isFinite(fixed) && fixed > 0) return { currency, rate: fixed, source: 'fixed', asOf: Date.now() };
+  if (MOCK_PAYSTACK) return { currency, rate: 12.5, source: 'test', asOf: Date.now() };
+
+  const ref = db.doc('config/exchangeRate');
+  const cached = (await ref.get()).data() as { currency: string; rate: number; asOf: number } | undefined;
+  if (cached?.currency === currency && Date.now() - cached.asOf < 12 * 3600_000) return { ...cached, source: 'market' };
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD');
+    const json = (await res.json()) as { result?: string; rates?: Record<string, number> };
+    const rate = json.rates?.[currency];
+    if (json.result !== 'success' || !rate || !Number.isFinite(rate) || rate <= 0) throw new Error('bad rate');
+    const fresh = { currency, rate: Math.round(rate * 10000) / 10000, asOf: Date.now() };
+    await ref.set(fresh);
+    return { ...fresh, source: 'market' };
+  } catch {
+    // A rate up to 3 days old is still fair; beyond that, refuse to charge.
+    if (cached?.currency === currency && Date.now() - cached.asOf < 72 * 3600_000) return { ...cached, source: 'market' };
+    throw new HttpsError('unavailable', 'We could not get today’s exchange rate. Please try again in a few minutes.');
+  }
+}
+
+/** What Paystack charges for a plan, VAT included, in the billing currency's minor unit. */
+async function chargeAmount(plan: Plan) {
+  const { total } = priceBreakdown(plan, vatRate());
+  const fx = await exchangeRate();
+  return { amount: fx.currency === 'USD' ? total : toLocalMinor(total, fx.rate), usdTotal: total, fx };
+}
+
+export const billingQuote = onCall(async (req) => {
+  requireAuth(req);
+  const fx = await exchangeRate();
+  const amounts: Record<string, number> = {};
+  for (const p of PLANS) amounts[p.id] = (await chargeAmount(p)).amount;
+  return { currency: fx.currency, rate: fx.rate, source: fx.source, asOf: fx.asOf, amounts };
+});
+
 /** Creates Paystack plans the first time they are needed, with VAT included in the amount. */
 async function planCode(planId: PlanId): Promise<string> {
   const plan = planById(planId)!;
-  const { total } = priceBreakdown(plan, vatRate());
-  const currency = CURRENCY.value();
+  const { amount: total, fx } = await chargeAmount(plan);
+  const currency = fx.currency;
+  // A new rate gives a new plan; existing subscribers keep renewing at the amount they signed up for.
   const key = `${planId}_${currency}_${total}`;
   const cfg = db.doc('config/paystackPlans');
   const existing = (await cfg.get()).get(key);
@@ -448,14 +494,14 @@ export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
   const email = (await getAuth().getUser(uid)).email;
   if (!email) throw new HttpsError('failed-precondition', 'Your account needs an email address for receipts.');
   const plan = planById(planId)!;
-  const { total } = priceBreakdown(plan, vatRate());
+  const { amount: total, usdTotal, fx } = await chargeAmount(plan);
   const data = await paystack('POST', '/transaction/initialize', {
     email,
     amount: total,
-    currency: CURRENCY.value(),
+    currency: fx.currency,
     plan: await planCode(planId),
     callback_url: `${APP_URL.value()}/app/billing/return`,
-    metadata: { companyId: cid, planId, uid },
+    metadata: { companyId: cid, planId, uid, usdTotal, rate: fx.rate },
   });
   return { url: data.authorization_url as string, reference: data.reference as string };
 });
@@ -493,6 +539,7 @@ async function activateFromCharge(charge: any) {
       reference: charge.reference,
       amount: charge.amount,
       currency: charge.currency,
+      usdTotal: charge?.metadata?.usdTotal ?? null,
       planId,
       paidAt: Timestamp.fromMillis(paidAt),
       channel: charge.channel ?? null,
