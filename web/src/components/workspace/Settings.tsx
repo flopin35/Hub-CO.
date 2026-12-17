@@ -213,6 +213,7 @@ function Security() {
       </Section>
       <Section title="Change password" desc="Your encryption key is re-locked with the new password. Nothing is lost.">
         <form onSubmit={submit} noValidate>
+          <input type="email" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
           {error && (
             <div className="alert alert-error" role="alert" style={{ marginBottom: 12 }}>
               {error}

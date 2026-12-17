@@ -56,6 +56,7 @@ export function Unlock() {
           : `Enter the password for ${user?.email} to open your encryption key on this device.`}
       </p>
       <form onSubmit={submit} noValidate>
+        <input type="email" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
         {error && (
           <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
             {error}
