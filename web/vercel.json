@@ -2,6 +2,10 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/api/paystack-webhook",
+      "destination": "https://europe-west1-funproject-7f774.cloudfunctions.net/paystackWebhook"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
