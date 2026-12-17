@@ -1,0 +1,23 @@
+rules_version = '2';
+
+// Files are encrypted on the device before upload, so Storage only ever holds
+// ciphertext. Only members of the channel can fetch it.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /companies/{cid}/channels/{ch}/{file} {
+      function inChannel() {
+        return request.auth != null
+          && firestore.exists(/databases/(default)/documents/companies/$(cid)/members/$(request.auth.uid))
+          && request.auth.uid in firestore.get(/databases/(default)/documents/companies/$(cid)/channels/$(ch)).data.memberIds;
+      }
+      allow read: if inChannel();
+      allow create: if inChannel()
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType == 'application/octet-stream';
+      allow update, delete: if false;
+    }
+    match /{all=**} {
+      allow read, write: if false;
+    }
+  }
+}

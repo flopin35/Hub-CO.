@@ -1,0 +1,17 @@
+node_modules/
+dist/
+functions/lib/
+*.log
+.env
+.env.local
+web/.env.*.local
+firebase-debug*.log
+firestore-debug.log
+ui-debug.log
+.firebase/
+test-results/
+playwright-report/
+android/app/
+*.keystore
+*.jks
+.secret.local

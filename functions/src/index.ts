@@ -1,0 +1,643 @@
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
+import { getStorage } from 'firebase-admin/storage';
+import { setGlobalOptions } from 'firebase-functions/v2';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { HttpsError, onCall, onRequest, type CallableRequest } from 'firebase-functions/v2/https';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { defineSecret, defineString } from 'firebase-functions/params';
+import * as crypto from 'node:crypto';
+import { assignableRoles, can, isRole, outranks, type Role } from '../../shared/roles';
+import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, planById, priceBreakdown, type PlanId } from '../../shared/billing';
+
+initializeApp();
+setGlobalOptions({ region: 'europe-west1', maxInstances: 20 });
+
+const db = getFirestore();
+const PAYSTACK_SECRET = defineSecret('PAYSTACK_SECRET_KEY');
+const APP_URL = defineString('APP_URL', { default: 'http://localhost:5173' });
+const VAT_RATE = defineString('VAT_RATE', { default: String(DEFAULT_VAT_RATE) });
+const CURRENCY = defineString('BILLING_CURRENCY', { default: 'USD' });
+
+const DAY = 86_400_000;
+
+// ---------- helpers ----------
+
+function requireAuth(req: CallableRequest): string {
+  if (!req.auth) throw new HttpsError('unauthenticated', 'Please sign in again.');
+  return req.auth.uid;
+}
+
+function str(v: unknown, field: string, max = 200): string {
+  if (typeof v !== 'string' || !v.trim()) throw new HttpsError('invalid-argument', `Missing ${field}.`);
+  const s = v.trim();
+  if (s.length > max) throw new HttpsError('invalid-argument', `${field} is too long.`);
+  return s;
+}
+
+async function memberRole(cid: string, uid: string): Promise<Role | null> {
+  const snap = await db.doc(`companies/${cid}/members/${uid}`).get();
+  const r = snap.get('role');
+  return isRole(r) ? r : null;
+}
+
+async function requireRole(cid: string, uid: string): Promise<Role> {
+  const role = await memberRole(cid, uid);
+  if (!role) throw new HttpsError('permission-denied', 'You are not a member of this company.');
+  return role;
+}
+
+function sha256(s: string) {
+  return crypto.createHash('sha256').update(s).digest('hex');
+}
+
+// ---------- companies ----------
+
+export const createCompany = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const name = str(req.data?.name, 'company name', 80);
+  const user = await db.doc(`users/${uid}`).get();
+  if (!user.exists || !user.get('publicKey')) throw new HttpsError('failed-precondition', 'Finish setting up your account first.');
+  if ((user.get('companyIds') ?? []).length >= 10) throw new HttpsError('resource-exhausted', 'You can belong to at most 10 companies.');
+
+  const company = db.collection('companies').doc();
+  const general = company.collection('channels').doc('general');
+  const now = Date.now();
+  const batch = db.batch();
+  batch.set(company, {
+    name,
+    ownerId: uid,
+    createdAt: FieldValue.serverTimestamp(),
+    plan: {
+      status: 'trialing',
+      planId: null,
+      trialEndsAt: Timestamp.fromMillis(now + TRIAL_DAYS * DAY),
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+    },
+  });
+  batch.set(company.collection('members').doc(uid), {
+    role: 'owner',
+    displayName: user.get('displayName') ?? '',
+    email: user.get('email') ?? '',
+    publicKey: user.get('publicKey'),
+    publicKeyFp: user.get('publicKeyFp'),
+    joinedAt: FieldValue.serverTimestamp(),
+    lastActive: FieldValue.serverTimestamp(),
+  });
+  batch.set(general, {
+    kind: 'public',
+    name: 'general',
+    topic: 'Company-wide news and conversation',
+    memberIds: [uid],
+    autoJoin: true,
+    createdBy: uid,
+    createdAt: FieldValue.serverTimestamp(),
+    keyVersion: 0,
+    rekeyNeeded: true,
+  });
+  batch.update(user.ref, { companyIds: FieldValue.arrayUnion(company.id) });
+  await batch.commit();
+  return { companyId: company.id };
+});
+
+export const renameCompany = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const name = str(req.data?.name, 'company name', 80);
+  if (!can(await requireRole(cid, uid), 'company.edit')) throw new HttpsError('permission-denied', 'Only admins can rename the company.');
+  await db.doc(`companies/${cid}`).update({ name });
+  return { ok: true };
+});
+
+// ---------- invites ----------
+
+export const createInvite = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const role = req.data?.role;
+  const email = typeof req.data?.email === 'string' ? req.data.email.trim().toLowerCase().slice(0, 200) : '';
+  if (!isRole(role) || role === 'owner') throw new HttpsError('invalid-argument', 'Pick a role for the invite.');
+  const myRole = await requireRole(cid, uid);
+  if (!can(myRole, 'members.invite') || !assignableRoles(myRole).includes(role)) {
+    throw new HttpsError('permission-denied', 'Your role cannot invite people with that role.');
+  }
+  const token = crypto.randomBytes(24).toString('base64url');
+  const ref = db.collection(`companies/${cid}/invites`).doc();
+  await ref.set({
+    role,
+    email: email || null,
+    tokenHash: sha256(token),
+    createdBy: uid,
+    createdAt: FieldValue.serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 7 * DAY),
+    uses: 0,
+    maxUses: email ? 1 : 50,
+    revoked: false,
+  });
+  return { inviteId: ref.id, code: `${cid}.${ref.id}.${token}` };
+});
+
+export const revokeInvite = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const inviteId = str(req.data?.inviteId, 'invite');
+  if (!can(await requireRole(cid, uid), 'members.invite')) throw new HttpsError('permission-denied', 'You cannot manage invites.');
+  await db.doc(`companies/${cid}/invites/${inviteId}`).update({ revoked: true });
+  return { ok: true };
+});
+
+function parseCode(code: unknown) {
+  const parts = str(code, 'invite code', 300).split('.');
+  if (parts.length !== 3) throw new HttpsError('invalid-argument', 'This invite link is not valid.');
+  return { cid: parts[0], inviteId: parts[1], token: parts[2] };
+}
+
+async function loadInvite(code: unknown) {
+  const { cid, inviteId, token } = parseCode(code);
+  const ref = db.doc(`companies/${cid}/invites/${inviteId}`);
+  const snap = await ref.get();
+  if (!snap.exists || snap.get('tokenHash') !== sha256(token)) throw new HttpsError('not-found', 'This invite link is not valid.');
+  if (snap.get('revoked')) throw new HttpsError('failed-precondition', 'This invite was cancelled. Ask for a new one.');
+  if ((snap.get('expiresAt') as Timestamp).toMillis() < Date.now()) throw new HttpsError('failed-precondition', 'This invite has expired. Ask for a new one.');
+  if (snap.get('uses') >= snap.get('maxUses')) throw new HttpsError('failed-precondition', 'This invite has already been used.');
+  return { cid, ref, snap };
+}
+
+/** Lets the invite screen show the company name before the person accepts. */
+export const previewInvite = onCall(async (req) => {
+  const { cid, snap } = await loadInvite(req.data?.code);
+  const company = await db.doc(`companies/${cid}`).get();
+  const inviter = await db.doc(`companies/${cid}/members/${snap.get('createdBy')}`).get();
+  return { companyName: company.get('name'), role: snap.get('role'), invitedBy: inviter.get('displayName') ?? null, email: snap.get('email') };
+});
+
+export const acceptInvite = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const { cid, ref } = await loadInvite(req.data?.code);
+  const userRef = db.doc(`users/${uid}`);
+  const memberRef = db.doc(`companies/${cid}/members/${uid}`);
+  const autoJoin = await db.collection(`companies/${cid}/channels`).where('autoJoin', '==', true).get();
+
+  await db.runTransaction(async (tx) => {
+    const [invite, user, existing] = await Promise.all([tx.get(ref), tx.get(userRef), tx.get(memberRef)]);
+    if (existing.exists) return; // already a member, nothing to do
+    if (!user.exists || !user.get('publicKey')) throw new HttpsError('failed-precondition', 'Finish setting up your account first.');
+    const email = invite.get('email');
+    const authUser = await getAuth().getUser(uid);
+    if (email && authUser.email?.toLowerCase() !== email) {
+      throw new HttpsError('permission-denied', `This invite is for ${email}. Sign in with that address to accept it.`);
+    }
+    if (invite.get('uses') >= invite.get('maxUses')) throw new HttpsError('failed-precondition', 'This invite has already been used.');
+    const role = invite.get('role') as Role;
+    tx.set(memberRef, {
+      role,
+      displayName: user.get('displayName') ?? '',
+      email: user.get('email') ?? '',
+      publicKey: user.get('publicKey'),
+      publicKeyFp: user.get('publicKeyFp'),
+      joinedAt: FieldValue.serverTimestamp(),
+      lastActive: FieldValue.serverTimestamp(),
+      invitedBy: invite.get('createdBy'),
+    });
+    tx.update(ref, { uses: FieldValue.increment(1) });
+    tx.update(userRef, { companyIds: FieldValue.arrayUnion(cid) });
+    if (role !== 'guest') {
+      for (const ch of autoJoin.docs) tx.update(ch.ref, { memberIds: FieldValue.arrayUnion(uid) });
+    }
+  });
+  return { companyId: cid };
+});
+
+// ---------- members ----------
+
+export const changeRole = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const target = str(req.data?.uid, 'member');
+  const role = req.data?.role;
+  if (!isRole(role)) throw new HttpsError('invalid-argument', 'Unknown role.');
+  const [mine, theirs] = await Promise.all([requireRole(cid, uid), memberRole(cid, target)]);
+  if (!theirs) throw new HttpsError('not-found', 'That person is no longer a member.');
+
+  if (role === 'owner') {
+    // Ownership transfer.
+    if (mine !== 'owner') throw new HttpsError('permission-denied', 'Only the owner can hand over ownership.');
+    const batch = db.batch();
+    batch.update(db.doc(`companies/${cid}/members/${target}`), { role: 'owner' });
+    batch.update(db.doc(`companies/${cid}/members/${uid}`), { role: 'admin' });
+    batch.update(db.doc(`companies/${cid}`), { ownerId: target });
+    await batch.commit();
+    return { ok: true };
+  }
+  if (!can(mine, 'members.changeRole') || !outranks(mine, theirs) || !assignableRoles(mine).includes(role)) {
+    throw new HttpsError('permission-denied', 'Your role cannot make that change.');
+  }
+  await db.doc(`companies/${cid}/members/${target}`).update({ role });
+  if (role === 'guest') {
+    // Guests only keep the private channels they were added to.
+    const pub = await db.collection(`companies/${cid}/channels`).where('kind', '==', 'public').where('memberIds', 'array-contains', target).get();
+    const batch = db.batch();
+    pub.docs.forEach((d) => batch.update(d.ref, { memberIds: FieldValue.arrayRemove(target), rekeyNeeded: true }));
+    await batch.commit();
+  }
+  return { ok: true };
+});
+
+async function removeFromCompany(cid: string, target: string) {
+  const channels = await db.collection(`companies/${cid}/channels`).where('memberIds', 'array-contains', target).get();
+  const writer = db.bulkWriter();
+  for (const ch of channels.docs) {
+    if (ch.get('kind') === 'dm') {
+      writer.update(ch.ref, { archived: true });
+    } else {
+      // Members still in the channel will rotate the key, so the removed person
+      // cannot read anything written after they left.
+      writer.update(ch.ref, { memberIds: FieldValue.arrayRemove(target), rekeyNeeded: true });
+    }
+    writer.delete(ch.ref.collection('keys').doc(target));
+  }
+  writer.delete(db.doc(`companies/${cid}/members/${target}`));
+  writer.update(db.doc(`users/${target}`), { companyIds: FieldValue.arrayRemove(cid) });
+  await writer.close();
+  const reads = await db.collection(`companies/${cid}/members/${target}/reads`).listDocuments();
+  await Promise.all(reads.map((r) => r.delete()));
+}
+
+export const removeMember = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const target = str(req.data?.uid, 'member');
+  const mine = await requireRole(cid, uid);
+  const theirs = await memberRole(cid, target);
+  if (!theirs) return { ok: true };
+  if (target === uid) {
+    if (mine === 'owner') throw new HttpsError('failed-precondition', 'Hand over ownership before you leave.');
+  } else if (!can(mine, 'members.remove') || !outranks(mine, theirs)) {
+    throw new HttpsError('permission-denied', 'Your role cannot remove this person.');
+  }
+  await removeFromCompany(cid, target);
+  return { ok: true };
+});
+
+// ---------- channels ----------
+
+export const removeFromChannel = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const chId = str(req.data?.channelId, 'channel');
+  const target = str(req.data?.uid, 'member');
+  const mine = await requireRole(cid, uid);
+  const ref = db.doc(`companies/${cid}/channels/${chId}`);
+  const ch = await ref.get();
+  if (!ch.exists || ch.get('kind') === 'dm') throw new HttpsError('not-found', 'Channel not found.');
+  const isCreator = ch.get('createdBy') === uid;
+  if (target !== uid && !isCreator && !can(mine, 'channels.manageAny')) {
+    throw new HttpsError('permission-denied', 'Only the channel creator or an admin can remove people.');
+  }
+  await ref.update({ memberIds: FieldValue.arrayRemove(target), rekeyNeeded: ch.get('kind') === 'private' });
+  await ref.collection('keys').doc(target).delete();
+  return { ok: true };
+});
+
+export const deleteChannel = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const chId = str(req.data?.channelId, 'channel');
+  if (chId === 'general') throw new HttpsError('failed-precondition', 'The general channel cannot be deleted.');
+  const mine = await requireRole(cid, uid);
+  const ref = db.doc(`companies/${cid}/channels/${chId}`);
+  const ch = await ref.get();
+  if (!ch.exists) return { ok: true };
+  if (ch.get('createdBy') !== uid && !can(mine, 'channels.manageAny')) throw new HttpsError('permission-denied', 'Only the creator or an admin can delete this channel.');
+  await db.recursiveDelete(ref);
+  await getStorage().bucket().deleteFiles({ prefix: `companies/${cid}/channels/${chId}/` }).catch(() => undefined);
+  return { ok: true };
+});
+
+// ---------- accounts ----------
+
+export const deleteCompany = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  if ((await requireRole(cid, uid)) !== 'owner') throw new HttpsError('permission-denied', 'Only the owner can delete the company.');
+  await purgeCompany(cid);
+  return { ok: true };
+});
+
+async function purgeCompany(cid: string) {
+  const ref = db.doc(`companies/${cid}`);
+  const company = await ref.get();
+  const sub = company.get('billing.subscriptionCode');
+  const token = company.get('billing.emailToken');
+  if (sub && token) await paystack('POST', '/subscription/disable', { code: sub, token }).catch(() => undefined);
+  const members = await ref.collection('members').listDocuments();
+  await Promise.all(members.map((m) => db.doc(`users/${m.id}`).update({ companyIds: FieldValue.arrayRemove(cid) }).catch(() => undefined)));
+  const customer = company.get('billing.customerCode');
+  if (customer) await db.doc(`billingCustomers/${customer}`).delete().catch(() => undefined);
+  await db.recursiveDelete(ref);
+  await getStorage().bucket().deleteFiles({ prefix: `companies/${cid}/` }).catch(() => undefined);
+}
+
+/** Google Play requires in-app account deletion. */
+export const deleteAccount = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const user = await db.doc(`users/${uid}`).get();
+  const cids: string[] = user.get('companyIds') ?? [];
+  for (const cid of cids) {
+    const role = await memberRole(cid, uid);
+    if (role === 'owner') {
+      const others = await db.collection(`companies/${cid}/members`).limit(2).get();
+      if (others.size > 1) {
+        const name = (await db.doc(`companies/${cid}`).get()).get('name');
+        throw new HttpsError('failed-precondition', `You own ${name}. Hand over ownership or delete the company first.`);
+      }
+      await purgeCompany(cid);
+    } else if (role) {
+      await removeFromCompany(cid, uid);
+    }
+  }
+  await db.recursiveDelete(db.doc(`users/${uid}`));
+  await getAuth().deleteUser(uid);
+  return { ok: true };
+});
+
+// ---------- billing (Paystack) ----------
+
+// Local emulator only: simulates Paystack so the whole billing flow can be tested
+// without a real account. Never active in production (FUNCTIONS_EMULATOR is unset there).
+const MOCK_PAYSTACK = process.env.FUNCTIONS_EMULATOR === 'true' && process.env.PAYSTACK_MOCK === 'true';
+
+async function mockPaystack(method: string, path: string, body: any) {
+  if (path === '/plan') return { plan_code: `PLN_mock_${body.interval}` };
+  if (path === '/transaction/initialize') {
+    const reference = `mock_${crypto.randomBytes(6).toString('hex')}`;
+    await db.doc(`_mockPaystack/${reference}`).set({ ...body, status: 'success' });
+    return { authorization_url: `${body.callback_url}?reference=${reference}`, reference };
+  }
+  if (path.startsWith('/transaction/verify/')) {
+    const reference = decodeURIComponent(path.split('/').pop()!);
+    const t = (await db.doc(`_mockPaystack/${reference}`).get()).data();
+    if (!t) throw new HttpsError('not-found', 'Unknown reference');
+    return {
+      reference,
+      status: t.status,
+      amount: t.amount,
+      currency: t.currency,
+      paid_at: new Date().toISOString(),
+      channel: 'card',
+      metadata: t.metadata,
+      plan: t.plan,
+      customer: { customer_code: `CUS_mock_${t.metadata.companyId}` },
+    };
+  }
+  if (path === '/subscription/disable') return {};
+  if (path.endsWith('/manage/link')) return { link: 'https://paystack.com' };
+  throw new HttpsError('unimplemented', `mock ${method} ${path}`);
+}
+
+async function paystack(method: 'GET' | 'POST', path: string, body?: unknown) {
+  if (MOCK_PAYSTACK) return mockPaystack(method, path, body);
+  const res = await fetch(`https://api.paystack.co${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${PAYSTACK_SECRET.value()}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const json = (await res.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: any };
+  if (!res.ok || !json.status) throw new HttpsError('unavailable', `Payment provider error: ${json.message ?? res.status}`);
+  return json.data;
+}
+
+function vatRate() {
+  const r = Number(VAT_RATE.value());
+  return Number.isFinite(r) && r >= 0 && r < 1 ? r : DEFAULT_VAT_RATE;
+}
+
+/** Creates Paystack plans the first time they are needed, with VAT included in the amount. */
+async function planCode(planId: PlanId): Promise<string> {
+  const plan = planById(planId)!;
+  const { total } = priceBreakdown(plan, vatRate());
+  const currency = CURRENCY.value();
+  const key = `${planId}_${currency}_${total}`;
+  const cfg = db.doc('config/paystackPlans');
+  const existing = (await cfg.get()).get(key);
+  if (existing) return existing;
+  const created = await paystack('POST', '/plan', {
+    name: `Hub CO ${plan.name}`,
+    interval: plan.paystackInterval,
+    amount: total,
+    currency,
+    description: `Hub CO ${plan.name} plan, ${plan.priceUsd} USD plus VAT`,
+  });
+  await cfg.set({ [key]: created.plan_code }, { merge: true });
+  return created.plan_code;
+}
+
+export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const planId = req.data?.planId as PlanId;
+  if (!planById(planId)) throw new HttpsError('invalid-argument', 'Unknown plan.');
+  if (!can(await requireRole(cid, uid), 'billing.manage')) throw new HttpsError('permission-denied', 'Only the owner manages billing.');
+  const company = await db.doc(`companies/${cid}`).get();
+  if (company.get('plan.status') === 'active' && !company.get('plan.cancelAtPeriodEnd')) {
+    throw new HttpsError('failed-precondition', 'You already have an active plan. Cancel it first to switch plans.');
+  }
+  const email = (await getAuth().getUser(uid)).email;
+  if (!email) throw new HttpsError('failed-precondition', 'Your account needs an email address for receipts.');
+  const plan = planById(planId)!;
+  const { total } = priceBreakdown(plan, vatRate());
+  const data = await paystack('POST', '/transaction/initialize', {
+    email,
+    amount: total,
+    currency: CURRENCY.value(),
+    plan: await planCode(planId),
+    callback_url: `${APP_URL.value()}/app/billing/return`,
+    metadata: { companyId: cid, planId, uid },
+  });
+  return { url: data.authorization_url as string, reference: data.reference as string };
+});
+
+async function activateFromCharge(charge: any) {
+  const cid: string | undefined = charge?.metadata?.companyId;
+  const customerCode: string | undefined = charge?.customer?.customer_code;
+  let companyId = cid;
+  if (!companyId && customerCode) companyId = (await db.doc(`billingCustomers/${customerCode}`).get()).get('companyId');
+  if (!companyId) return;
+  const ref = db.doc(`companies/${companyId}`);
+  const snap = await ref.get();
+  if (!snap.exists) return;
+  // Paystack sends the plan as an object on charges made for a subscription.
+  const planCodeUsed: string | undefined = typeof charge.plan === 'object' ? charge.plan?.plan_code : charge.plan;
+  let planId: PlanId | undefined = charge?.metadata?.planId;
+  if (!planId && planCodeUsed) {
+    const cfg = (await db.doc('config/paystackPlans').get()).data() ?? {};
+    const hit = Object.entries(cfg).find(([, v]) => v === planCodeUsed)?.[0];
+    planId = hit?.split('_')[0] as PlanId | undefined;
+  }
+  planId = planId ?? (snap.get('plan.planId') as PlanId | undefined) ?? 'monthly';
+  const plan = planById(planId) ?? PLANS[0];
+
+  const paidAt = Date.parse(charge.paid_at ?? charge.paidAt ?? '') || Date.now();
+  const prevEnd = (snap.get('plan.currentPeriodEnd') as Timestamp | null)?.toMillis() ?? 0;
+  const start = Math.max(paidAt, prevEnd);
+  const end = new Date(start);
+  end.setMonth(end.getMonth() + plan.months);
+
+  const processed = ref.collection('payments').doc(String(charge.reference));
+  await db.runTransaction(async (tx) => {
+    if ((await tx.get(processed)).exists) return; // webhook and redirect both report the same charge
+    tx.set(processed, {
+      reference: charge.reference,
+      amount: charge.amount,
+      currency: charge.currency,
+      planId,
+      paidAt: Timestamp.fromMillis(paidAt),
+      channel: charge.channel ?? null,
+    });
+    tx.update(ref, {
+      'plan.status': 'active',
+      'plan.planId': planId,
+      'plan.currentPeriodEnd': Timestamp.fromDate(end),
+      'plan.cancelAtPeriodEnd': false,
+      ...(customerCode ? { 'billing.customerCode': customerCode } : {}),
+    });
+    if (customerCode) tx.set(db.doc(`billingCustomers/${customerCode}`), { companyId });
+  });
+}
+
+/** Called when the browser returns from Paystack, so access starts without waiting for the webhook. */
+export const verifyCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
+  const uid = requireAuth(req);
+  const reference = str(req.data?.reference, 'reference');
+  const tx = await paystack('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+  const cid = tx?.metadata?.companyId;
+  if (!cid || !(await memberRole(cid, uid))) throw new HttpsError('permission-denied', 'This payment is not for your company.');
+  if (tx.status !== 'success') return { status: tx.status as string, companyId: cid };
+  await activateFromCharge(tx);
+  return { status: 'success', companyId: cid };
+});
+
+export const cancelSubscription = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  if (!can(await requireRole(cid, uid), 'billing.manage')) throw new HttpsError('permission-denied', 'Only the owner manages billing.');
+  const ref = db.doc(`companies/${cid}`);
+  const snap = await ref.get();
+  const code = snap.get('billing.subscriptionCode');
+  const token = snap.get('billing.emailToken');
+  if (code && token) await paystack('POST', '/subscription/disable', { code, token });
+  await ref.update({ 'plan.cancelAtPeriodEnd': true });
+  return { ok: true };
+});
+
+export const billingPortal = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  if (!can(await requireRole(cid, uid), 'billing.manage')) throw new HttpsError('permission-denied', 'Only the owner manages billing.');
+  const code = (await db.doc(`companies/${cid}`).get()).get('billing.subscriptionCode');
+  if (!code) throw new HttpsError('failed-precondition', 'No card on file yet.');
+  const link = await paystack('GET', `/subscription/${code}/manage/link`);
+  return { url: link.link as string };
+});
+
+export const paystackWebhook = onRequest({ secrets: [PAYSTACK_SECRET] }, async (req, res) => {
+  const signature = req.get('x-paystack-signature') ?? '';
+  const expected = crypto.createHmac('sha512', PAYSTACK_SECRET.value()).update(req.rawBody).digest('hex');
+  const ok = signature.length === expected.length && crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+  if (req.method !== 'POST' || !ok) {
+    res.status(401).send('bad signature');
+    return;
+  }
+  const { event, data } = req.body as { event: string; data: any };
+  try {
+    switch (event) {
+      case 'charge.success':
+        await activateFromCharge(data);
+        break;
+      case 'subscription.create': {
+        const customer = data?.customer?.customer_code;
+        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
+        if (cid) {
+          await db.doc(`companies/${cid}`).update({
+            'billing.subscriptionCode': data.subscription_code,
+            'billing.emailToken': data.email_token,
+          });
+        }
+        break;
+      }
+      case 'subscription.not_renew':
+      case 'subscription.disable': {
+        const customer = data?.customer?.customer_code;
+        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
+        if (cid) await db.doc(`companies/${cid}`).update({ 'plan.cancelAtPeriodEnd': true });
+        break;
+      }
+      case 'invoice.payment_failed': {
+        const customer = data?.customer?.customer_code;
+        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
+        if (cid) await db.doc(`companies/${cid}`).update({ 'plan.status': 'past_due' });
+        break;
+      }
+    }
+  } catch (e) {
+    console.error('webhook failed', event, e);
+    res.status(500).send('retry');
+    return;
+  }
+  res.status(200).send('ok');
+});
+
+/** Moves ended plans to a final state so the UI and rules agree. */
+export const sweepPlans = onSchedule('every 6 hours', async () => {
+  const now = Timestamp.now();
+  const ended = await db.collection('companies').where('plan.status', '==', 'trialing').where('plan.trialEndsAt', '<', now).get();
+  const writer = db.bulkWriter();
+  ended.docs.forEach((d) => writer.update(d.ref, { 'plan.status': 'expired' }));
+  const grace = Timestamp.fromMillis(Date.now() - 3 * DAY);
+  for (const status of ['active', 'past_due', 'canceled']) {
+    const q = await db.collection('companies').where('plan.status', '==', status).where('plan.currentPeriodEnd', '<', status === 'canceled' ? now : grace).get();
+    q.docs.forEach((d) => writer.update(d.ref, { 'plan.status': 'expired' }));
+  }
+  await writer.close();
+});
+
+// ---------- notifications ----------
+
+/**
+ * Sends a push notification without any message content: the server cannot
+ * read messages, so it only says who wrote and where.
+ */
+export const notifyOnMessage = onDocumentCreated('companies/{cid}/channels/{chId}/messages/{mid}', async (event) => {
+  const { cid, chId } = event.params;
+  const msg = event.data?.data();
+  if (!msg) return;
+  const ch = await db.doc(`companies/${cid}/channels/${chId}`).get();
+  const recipients: string[] = (ch.get('memberIds') ?? []).filter((u: string) => u !== msg.senderId);
+  if (!recipients.length) return;
+  const [sender, company] = await Promise.all([db.doc(`companies/${cid}/members/${msg.senderId}`).get(), db.doc(`companies/${cid}`).get()]);
+  const tokenDocs = await Promise.all(recipients.slice(0, 200).map((u) => db.collection(`users/${u}/devices`).get()));
+  const tokens: { token: string; ref: FirebaseFirestore.DocumentReference }[] = [];
+  tokenDocs.forEach((q) => q.docs.forEach((d) => d.get('token') && d.get('enabled') !== false && tokens.push({ token: d.get('token'), ref: d.ref })));
+  if (!tokens.length) return;
+  const where = ch.get('kind') === 'dm' ? 'sent you a message' : `posted in #${ch.get('name')}`;
+  const res = await getMessaging().sendEachForMulticast({
+    tokens: tokens.map((t) => t.token),
+    data: {
+      title: company.get('name') ?? 'Hub CO',
+      body: `${sender.get('displayName') ?? 'Someone'} ${where}`,
+      url: `/app/${cid}/c/${chId}`,
+      tag: `${cid}-${chId}`,
+    },
+    webpush: { headers: { Urgency: 'high' } },
+  });
+  // Clean up tokens for uninstalled apps.
+  await Promise.all(
+    res.responses.map((r, i) =>
+      !r.success && /registration-token-not-registered|invalid-argument/.test(r.error?.code ?? '') ? tokens[i].ref.delete() : null,
+    ),
+  );
+});
+

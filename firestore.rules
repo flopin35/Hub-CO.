@@ -1,0 +1,209 @@
+rules_version = '2';
+
+// Hub CO security rules.
+// Every company is walled off: nothing under /companies/{cid} can be read by
+// anyone who is not a member of that company. Messages are also end-to-end
+// encrypted, so even readable documents only hold ciphertext.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function memberPath(cid, u) { return /databases/$(database)/documents/companies/$(cid)/members/$(u); }
+    function isMember(cid) { return signedIn() && exists(memberPath(cid, me())); }
+    function myRole(cid) { return get(memberPath(cid, me())).data.role; }
+    // Keep in sync with shared/roles.ts
+    function rank(r) {
+      return r == 'owner' ? 50 : r == 'admin' ? 40 : r == 'manager' ? 30 : r == 'member' ? 20 : r == 'guest' ? 10 : 0;
+    }
+    function myRank(cid) { return rank(myRole(cid)); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // Keep in sync with hasAccess() in shared/billing.ts
+    function hasAccess(cid) {
+      let p = get(/databases/$(database)/documents/companies/$(cid)).data.plan;
+      return (p.status == 'trialing' && request.time < p.trialEndsAt)
+        || ((p.status == 'active' || p.status == 'past_due') && p.currentPeriodEnd != null
+            && request.time < p.currentPeriodEnd + duration.value(3, 'd'))
+        || (p.status == 'canceled' && p.currentPeriodEnd != null && request.time < p.currentPeriodEnd);
+    }
+
+    function validKeyBackup(b) {
+      return b is map && b.keys().hasOnly(['v', 'salt', 'iv', 'ct', 'iter'])
+        && b.salt is string && b.iv is string && b.ct is string && b.ct.size() < 1000 && b.iter is int;
+    }
+
+    function validUser(d) {
+      return d.keys().hasOnly(['displayName', 'email', 'publicKey', 'publicKeyFp', 'keyBackup', 'companyIds', 'createdAt'])
+        && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 80
+        && d.email is string && d.email.size() <= 200
+        && d.publicKey is string && d.publicKey.size() < 400
+        && d.publicKeyFp is string && d.publicKeyFp.size() < 100
+        && validKeyBackup(d.keyBackup);
+    }
+
+    match /users/{u} {
+      allow read: if signedIn() && me() == u;
+      allow create: if signedIn() && me() == u && request.resource.data.companyIds == [] && validUser(request.resource.data);
+      allow update: if signedIn() && me() == u && !changed().hasAny(['companyIds', 'createdAt']) && validUser(request.resource.data);
+      allow delete: if false;
+
+      match /devices/{d} {
+        allow read, delete: if signedIn() && me() == u;
+        allow create, update: if signedIn() && me() == u
+          && request.resource.data.keys().hasOnly(['token', 'enabled', 'platform', 'updatedAt'])
+          && request.resource.data.token is string && request.resource.data.token.size() < 500;
+      }
+    }
+
+    match /companies/{cid} {
+      allow read: if isMember(cid);
+      allow write: if false; // Cloud Functions only
+
+      match /members/{m} {
+        allow read: if isMember(cid);
+        allow create, delete: if false;
+        // People edit their own profile and publish a new key after a password reset.
+        allow update: if isMember(cid) && me() == m
+          && changed().hasOnly(['displayName', 'title', 'publicKey', 'publicKeyFp', 'lastActive'])
+          && request.resource.data.displayName is string
+          && request.resource.data.displayName.size() > 0 && request.resource.data.displayName.size() <= 80
+          && (!('title' in request.resource.data) || (request.resource.data.title is string && request.resource.data.title.size() <= 80))
+          && request.resource.data.publicKey is string && request.resource.data.publicKey.size() < 400
+          && (!('lastActive' in changed()) || request.resource.data.lastActive == request.time);
+
+        match /reads/{ch} {
+          allow read, write: if isMember(cid) && me() == m;
+        }
+      }
+
+      match /invites/{i} {
+        allow read: if isMember(cid) && myRank(cid) >= 30;
+        allow write: if false;
+      }
+
+      match /payments/{p} {
+        allow read: if isMember(cid) && myRole(cid) == 'owner';
+        allow write: if false;
+      }
+
+      match /channels/{ch} {
+        function chanAfter() { return getAfter(/databases/$(database)/documents/companies/$(cid)/channels/$(ch)).data; }
+        function chanNow() { return get(/databases/$(database)/documents/companies/$(cid)/channels/$(ch)).data; }
+        function inChannel() { return me() in chanNow().memberIds; }
+
+        function validName(n) { return n is string && n.size() > 0 && n.size() <= 80; }
+        function validTopic(d) { return !('topic' in d) || (d.topic is string && d.topic.size() <= 250); }
+
+        function validNewChannel() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['kind', 'name', 'topic', 'memberIds', 'createdBy', 'createdAt', 'keyVersion', 'rekeyNeeded'])
+            && d.createdBy == me() && me() in d.memberIds && d.memberIds is list && d.memberIds.size() <= 1000
+            && d.createdAt == request.time && d.keyVersion == 1 && d.rekeyNeeded == false
+            && validName(d.name) && validTopic(d)
+            && (
+              (d.kind == 'public' && myRank(cid) >= 30)
+              || (d.kind == 'private' && myRank(cid) >= 20)
+              || (d.kind == 'dm' && d.memberIds.size() == 2 && d.memberIds[0] < d.memberIds[1]
+                  && ch == 'dm_' + d.memberIds[0] + '_' + d.memberIds[1]
+                  && exists(memberPath(cid, d.memberIds[0])) && exists(memberPath(cid, d.memberIds[1])))
+            );
+        }
+
+        function membershipChange() {
+          let before = resource.data.memberIds.toSet();
+          let after = request.resource.data.memberIds.toSet();
+          return changed().hasOnly(['memberIds', 'rekeyNeeded']) && resource.data.kind != 'dm'
+            && request.resource.data.memberIds.size() <= 1000
+            && (!('rekeyNeeded' in changed()) || request.resource.data.rekeyNeeded == true)
+            && (
+              // join a public channel
+              (resource.data.kind == 'public' && myRank(cid) >= 20 && after == before.union([me()].toSet()))
+              // add people to a channel you are in
+              || (me() in resource.data.memberIds && after.hasAll(before))
+              // leave
+              || (after == before.difference([me()].toSet()))
+            );
+        }
+
+        function rotation() {
+          return me() in resource.data.memberIds
+            && changed().hasOnly(['keyVersion', 'rekeyNeeded'])
+            && (resource.data.rekeyNeeded == true || resource.data.keyVersion == 0)
+            && request.resource.data.keyVersion == resource.data.keyVersion + 1
+            && request.resource.data.rekeyNeeded == false;
+        }
+
+        function touch() {
+          return me() in resource.data.memberIds && changed().hasOnly(['lastMessageAt'])
+            && request.resource.data.lastMessageAt == request.time;
+        }
+
+        function editMeta() {
+          return changed().hasOnly(['name', 'topic']) && resource.data.kind != 'dm'
+            && me() in resource.data.memberIds
+            && (resource.data.createdBy == me() || myRank(cid) >= 40)
+            && validName(request.resource.data.name) && validTopic(request.resource.data);
+        }
+
+        allow read: if isMember(cid)
+          && ((resource.data.kind == 'public' && myRank(cid) >= 20) || me() in resource.data.memberIds);
+        allow create: if isMember(cid) && hasAccess(cid) && validNewChannel();
+        allow update: if isMember(cid) && (membershipChange() || rotation() || touch() || editMeta());
+        allow delete: if false;
+
+        // One wrapped copy of every channel key version per member.
+        match /keys/{u} {
+          function validKeyDoc() {
+            let target = get(memberPath(cid, u)).data;
+            let d = request.resource.data;
+            return d.keys().hasOnly(['recipientFp', 'versions']) && d.versions is map && d.versions.size() <= 500
+              && d.recipientFp == target.publicKeyFp
+              && (resource == null
+                  || resource.data.recipientFp != target.publicKeyFp
+                  || (d.versions.diff(resource.data.versions).changedKeys().size() == 0
+                      && d.versions.diff(resource.data.versions).removedKeys().size() == 0));
+          }
+          allow read: if isMember(cid) && inChannel();
+          allow create, update: if isMember(cid) && me() in chanAfter().memberIds && u in chanAfter().memberIds && validKeyDoc();
+          allow delete: if false;
+        }
+
+        match /messages/{mid} {
+          function validSealed(d) {
+            return d.iv is string && d.iv.size() < 40 && d.ct is string && d.ct.size() < 200000 && d.keyVersion is int;
+          }
+          allow read: if isMember(cid) && inChannel();
+          allow create: if isMember(cid) && inChannel() && hasAccess(cid)
+            && request.resource.data.keys().hasOnly(['senderId', 'keyVersion', 'iv', 'ct', 'createdAt'])
+            && request.resource.data.senderId == me()
+            && request.resource.data.createdAt == request.time
+            && validSealed(request.resource.data);
+          allow update: if isMember(cid) && inChannel() && (
+            // edit your own message
+            (resource.data.senderId == me() && hasAccess(cid) && resource.data.get('deleted', false) == false
+              && changed().hasOnly(['iv', 'ct', 'keyVersion', 'editedAt'])
+              && request.resource.data.editedAt == request.time && validSealed(request.resource.data))
+            // delete your own message, or any message as an admin
+            || ((resource.data.senderId == me() || myRank(cid) >= 40)
+              && changed().hasOnly(['iv', 'ct', 'deleted', 'editedAt', 'reactions'])
+              && request.resource.data.deleted == true && request.resource.data.ct == '' && request.resource.data.iv == '')
+            // react
+            || (changed().hasOnly(['reactions']) && request.resource.data.reactions is map
+              && request.resource.data.reactions.size() <= 30)
+          );
+          allow delete: if false;
+        }
+
+        match /typing/{u} {
+          allow read: if isMember(cid) && inChannel();
+          allow write: if isMember(cid) && inChannel() && me() == u;
+        }
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
