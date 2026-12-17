@@ -22,6 +22,8 @@ const paths = {
   arrowDown: 'M12 5v14M6 13l6 6 6-6',
   file: 'M14 3H6v18h12V7zM14 3v4h4',
   download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  monitor: 'M3 4h18v12H3zM8 20h8M12 16v4',
+  phone: 'M7 2h10v20H7zM11 18h2',
   logout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
   bell: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4',
   card: 'M3 6h18v12H3zM3 10h18M7 15h3',

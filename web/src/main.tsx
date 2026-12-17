@@ -8,10 +8,12 @@ import '@fontsource/fraunces/600.css';
 import './styles/app.css';
 import './styles/landing.css';
 import { detectPlatform } from './lib/platform';
+import { captureInstallPrompt } from './lib/install';
 import { applyTheme } from './lib/theme';
 import App from './App';
 
 detectPlatform();
+captureInstallPrompt();
 applyTheme();
 
 createRoot(document.getElementById('root')!).render(

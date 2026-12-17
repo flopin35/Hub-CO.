@@ -28,7 +28,7 @@ const FAQ = [
   },
   {
     q: 'Does it work on phones?',
-    a: 'Yes. Hub CO runs in any modern browser on PC and Mac, and is available as an Android app on Google Play. You can also add it to your home screen on iPhone.',
+    a: 'Yes. Hub CO runs in any modern browser on PC and Mac, and is available as an Android app on Google Play. You can also add it to your home screen on iPhone. See the Download page for steps.',
   },
   {
     q: 'What if I forget my password?',
@@ -53,6 +53,7 @@ export default function Landing() {
             <a href="#features">Features</a>
             <a href="#pricing">Pricing</a>
             <a href="#faq">FAQ</a>
+            <Link to="/download">Download</Link>
           </nav>
           <div className="l-cta">
             {signedIn ? (
@@ -252,6 +253,7 @@ export default function Landing() {
         <div className="l-wrap l-foot-inner">
           <Logo size={24} />
           <nav aria-label="Legal">
+            <Link to="/download">Download</Link>
             <Link to="/privacy">Privacy</Link>
             <Link to="/terms">Terms</Link>
             <Link to="/delete-account">Delete your account</Link>

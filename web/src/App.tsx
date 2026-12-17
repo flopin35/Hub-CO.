@@ -9,6 +9,7 @@ import { Unlock } from './pages/Unlock';
 
 const Landing = lazy(() => import('./pages/Landing'));
 const Legal = lazy(() => import('./pages/Legal'));
+const Download = lazy(() => import('./pages/Download'));
 const AppHome = lazy(() => import('./pages/AppHome'));
 const CreateCompany = lazy(() => import('./pages/CreateCompany'));
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
@@ -64,6 +65,7 @@ export default function App() {
           <Suspense fallback={<Boot />}>
             <Routes>
               <Route path="/" element={<Home />} />
+              <Route path="/download" element={<Download />} />
               <Route path="/privacy" element={<Legal page="privacy" />} />
               <Route path="/terms" element={<Legal page="terms" />} />
               <Route path="/delete-account" element={<Legal page="delete" />} />

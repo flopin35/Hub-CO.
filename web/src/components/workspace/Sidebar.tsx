@@ -11,6 +11,7 @@ import { useCan, useWorkspace } from '../../state/workspace';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icon';
 import { Menu } from '../Menu';
+import { useInstall } from '../../lib/install';
 import { NewChannelDialog, BrowseChannelsDialog, NewDmDialog } from './ChannelDialogs';
 import { InviteDialog } from './InviteDialog';
 import type { Channel } from '../../lib/types';
@@ -26,6 +27,7 @@ export function Sidebar() {
   const [dialog, setDialog] = useState<null | 'channel' | 'browse' | 'dm' | 'invite'>(null);
   const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
+  const app = useInstall();
   const uid = user!.uid;
 
   useEffect(() => {
@@ -302,6 +304,11 @@ export function Sidebar() {
             </button>
           ))}
           <div className="sep" />
+          {!app.installed && (
+            <button role="menuitem" onClick={() => (app.canPrompt ? app.install() : nav('/download'))}>
+              <Icon name="download" /> Install the app
+            </button>
+          )}
           <button role="menuitem" onClick={() => signOut()}>
             <Icon name="logout" /> Sign out
           </button>
