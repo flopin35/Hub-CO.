@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Logo } from './Logo';
 import { Icon } from './Icon';
+import { backendReady } from '../lib/firebase';
 
 export function AuthLayout({ children }: { children: ReactNode }) {
   return (
@@ -34,7 +35,25 @@ export function AuthLayout({ children }: { children: ReactNode }) {
           <Link to="/" className="auth-mobile-logo logo" aria-label="Hub CO home">
             <Logo />
           </Link>
-          {children}
+          {backendReady ? (
+            children
+          ) : (
+            <div className="auth-soon">
+              <h1>Sign-in opens soon</h1>
+              <p>
+                We’re finishing setting up Hub CO’s secure servers. Accounts, chat and the free trial will be ready here
+                shortly.
+              </p>
+              <div className="auth-soon-actions">
+                <Link className="btn btn-primary" to="/">
+                  Back to home
+                </Link>
+                <Link className="btn" to="/download">
+                  See how to install
+                </Link>
+              </div>
+            </div>
+          )}
         </div>
       </main>
     </div>

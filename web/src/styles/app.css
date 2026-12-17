@@ -2418,3 +2418,17 @@ svg {
     outline: 2px solid Highlight;
   }
 }
+
+.auth-soon h1 {
+  margin-bottom: 10px;
+}
+.auth-soon p {
+  color: var(--ink-2);
+  font-size: 16px;
+}
+.auth-soon-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 24px;
+}

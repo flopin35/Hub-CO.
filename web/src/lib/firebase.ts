@@ -10,9 +10,12 @@ import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 import { connectStorageEmulator, getStorage } from 'firebase/storage';
 
 const env = import.meta.env;
-export const usingEmulators = env.VITE_USE_EMULATORS === 'true' || !env.VITE_FIREBASE_API_KEY;
+const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || location.hostname.endsWith('.localhost');
+export const usingEmulators = env.VITE_USE_EMULATORS === 'true' || (!env.VITE_FIREBASE_API_KEY && isLocalHost);
+// False on a deployed site that has no Firebase config yet: marketing pages work, sign-in shows a notice.
+export const backendReady = usingEmulators || !!env.VITE_FIREBASE_API_KEY;
 
-const config = usingEmulators
+const config = !env.VITE_FIREBASE_API_KEY
   ? { apiKey: 'demo-key', projectId: 'demo-hubco', authDomain: 'demo-hubco.firebaseapp.com', storageBucket: 'demo-hubco.appspot.com', appId: 'demo' }
   : {
       apiKey: env.VITE_FIREBASE_API_KEY,
