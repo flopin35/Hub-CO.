@@ -87,6 +87,13 @@ Run the tests with `npm --prefix tests test` (emulators must be running for the 
 7. **Domain.** Connect your domain in Firebase Hosting and add it to Authentication >
    Settings > Authorized domains.
 
+## Download page
+
+`/download` shows install steps for Windows, Mac, Android and iPhone, and an Install button
+in Chrome and Edge. The account menu inside the app also has "Install the app".
+Optional web settings: `VITE_PLAY_STORE_URL` (Google Play listing, shows a Play button) and
+`VITE_ANDROID_APK_URL` (a direct APK download link).
+
 ## Google Play
 
 The Play build is the same web app in a Trusted Web Activity. Google Play requires its own
