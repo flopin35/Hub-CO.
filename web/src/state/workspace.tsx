@@ -53,6 +53,7 @@ function toPlan(p: Record<string, unknown> | undefined): CompanyPlan {
     trialEndsAt: ms(p?.trialEndsAt) ?? 0,
     currentPeriodEnd: ms(p?.currentPeriodEnd) ?? null,
     cancelAtPeriodEnd: !!p?.cancelAtPeriodEnd,
+    renewal: p?.renewal === 'manual' ? 'manual' : 'auto',
   };
 }
 

@@ -53,6 +53,7 @@ export function Billing() {
   const [params, setParams] = useSearchParams();
   const plan = ws.company!.plan;
   const [choice, setChoice] = useState<PlanId>((plan.planId as PlanId) ?? 'monthly');
+  const [method, setMethod] = useState<'card' | 'once'>(plan.renewal === 'manual' ? 'once' : 'card');
   const [busy, setBusy] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [payments, setPayments] = useState<Payment[] | null>(null);
@@ -102,7 +103,7 @@ export function Billing() {
   async function checkout() {
     setBusy(true);
     try {
-      const { url } = await api.startCheckout({ companyId: ws.companyId, planId: choice });
+      const { url } = await api.startCheckout({ companyId: ws.companyId, planId: choice, method });
       location.assign(url);
     } catch (e) {
       toast(friendlyError(e), { kind: 'error' });
@@ -148,9 +149,17 @@ export function Billing() {
     );
   }
 
+  const manual = plan.renewal === 'manual';
+  const endsSoon = (plan.currentPeriodEnd ?? 0) - Date.now() < 7 * 86_400_000;
   const status =
     plan.status === 'trialing' && active
       ? { label: 'Free trial', tone: 'badge-green', text: `Your trial ends on ${fmtDate(plan.trialEndsAt)}. Pick a plan any time, and the paid period starts when you pay.` }
+      : plan.status === 'active' && active && manual
+        ? {
+            label: endsSoon ? 'Ends soon' : 'Paid',
+            tone: endsSoon ? 'badge-ember' : 'badge-green',
+            text: `${planById(plan.planId ?? 'monthly')?.name} plan, paid until ${fmtDate(plan.currentPeriodEnd ?? 0)}. It doesn’t renew by itself, so pay again before then to keep messaging. Early payments add to the time you have left.`,
+          }
       : plan.status === 'active' && active
         ? {
             label: plan.cancelAtPeriodEnd ? 'Ends soon' : 'Active',
@@ -175,7 +184,7 @@ export function Billing() {
           <span className={`badge ${status.tone}`}>{status.label}</span>
         </div>
         <p style={{ color: 'var(--ink-2)' }}>{status.text}</p>
-        {plan.status === 'active' || plan.status === 'past_due' ? (
+        {(plan.status === 'active' || plan.status === 'past_due') && !manual ? (
           <div className="row" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button className="btn" onClick={manageCard}>
               <Icon name="card" size={16} /> Update card
@@ -191,11 +200,28 @@ export function Billing() {
 
       {canBuy && (
         <section>
-          <h2 style={{ fontSize: 17, marginBottom: 4 }}>{plan.status === 'trialing' || !plan.planId ? 'Choose a plan' : 'Renew'}</h2>
+          <h2 style={{ fontSize: 17, marginBottom: 4 }}>{plan.status === 'trialing' || !plan.planId ? 'Choose a plan' : active ? 'Add more time' : 'Renew'}</h2>
           <p className="hint" style={{ marginBottom: 18 }}>
             One price for the whole company, however many members you add. Prices are in US dollars and exclude {VAT_LABEL}.
           </p>
           <PlanPicker value={choice} onChange={setChoice} />
+          <h3 className="pay-method-title">How would you like to pay?</h3>
+          <div className="pay-methods" role="radiogroup" aria-label="How would you like to pay?">
+            <label className="pay-method">
+              <input type="radio" name="method" checked={method === 'card'} onChange={() => setMethod('card')} />
+              <span className="pm-name">
+                <Icon name="card" size={16} /> Card, renews automatically
+              </span>
+              <span className="pm-text">Charged again at the end of each period. Turn it off any time.</span>
+            </label>
+            <label className="pay-method">
+              <input type="radio" name="method" checked={method === 'once'} onChange={() => setMethod('once')} />
+              <span className="pm-name">
+                <Icon name="phone" size={16} /> Mobile money, bank transfer or card, pay once
+              </span>
+              <span className="pm-text">MTN MoMo, Telecel Cash, AirtelTigo Money and more. Covers one period; pay again when it ends.</span>
+            </label>
+          </div>
           <div className="summary" aria-live="polite">
             <div>
               <span>{selected.name} plan</span>
@@ -216,7 +242,7 @@ export function Billing() {
             <p className="hint fx-note">
               Paystack charges this in {quote.currency === 'GHS' ? 'Ghana cedis' : quote.currency}:{' '}
               <b>{formatMoney(local, quote.currency)}</b> at $1 = {formatMoney(Math.round(quote.rate * 100), quote.currency)}
-              {quote.source === 'market' ? ', today’s rate' : ''}. Renewals charge the same amount.
+              {quote.source === 'market' ? ', today’s rate' : ''}.{method === 'card' ? ' Renewals charge the same amount.' : ''}
               {quote.source === 'market' && (
                 <>
                   {' '}
@@ -233,7 +259,8 @@ export function Billing() {
               Pay {formatUsd(b.total)} securely
             </button>
             <span className="hint" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-              <Icon name="lock" size={14} /> Card or mobile money via Paystack. Renews automatically, cancel any time.
+              <Icon name="lock" size={14} /> Secure payment by Paystack.{' '}
+              {method === 'card' ? 'Renews automatically, cancel any time.' : 'One-off payment, nothing renews.'}
             </span>
           </div>
         </section>

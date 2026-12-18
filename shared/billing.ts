@@ -69,6 +69,8 @@ export interface CompanyPlan {
   trialEndsAt: number; // ms
   currentPeriodEnd: number | null; // ms
   cancelAtPeriodEnd?: boolean;
+  /** 'manual' when the last payment was a one-off (mobile money, bank transfer) that does not renew. */
+  renewal?: 'auto' | 'manual';
 }
 
 export const GRACE_DAYS = 3;

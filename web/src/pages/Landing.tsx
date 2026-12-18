@@ -24,7 +24,7 @@ const FAQ = [
   },
   {
     q: 'How do we pay?',
-    a: 'Through Paystack, with a card or mobile money. Prices are shown in US dollars and charged in Ghana cedis at the day’s exchange rate; you see the exact cedi amount before you pay. Plans renew automatically and you can turn renewal off at any time.',
+    a: 'Through Paystack: a card that renews automatically, or a one-off payment by mobile money (MTN MoMo, Telecel Cash, AirtelTigo Money), bank transfer or card. Prices are shown in US dollars and charged in Ghana cedis at the day’s exchange rate; you see the exact cedi amount before you pay. Card plans renew automatically and you can turn renewal off at any time; one-off payments never renew.',
   },
   {
     q: 'Does it work on phones?',

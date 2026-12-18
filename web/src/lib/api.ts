@@ -32,7 +32,7 @@ export const api = {
   deleteCompany: call<{ companyId: string }, { ok: true }>('deleteCompany'),
   deleteAccount: call<Record<string, never>, { ok: true }>('deleteAccount'),
   billingQuote: call<Record<string, never>, BillingQuote>('billingQuote'),
-  startCheckout: call<{ companyId: string; planId: PlanId }, { url: string; reference: string }>('startCheckout'),
+  startCheckout: call<{ companyId: string; planId: PlanId; method: 'card' | 'once' }, { url: string; reference: string }>('startCheckout'),
   verifyCheckout: call<{ reference: string }, { status: string; companyId: string }>('verifyCheckout'),
   cancelSubscription: call<{ companyId: string }, { ok: true }>('cancelSubscription'),
   billingPortal: call<{ companyId: string }, { url: string }>('billingPortal'),

@@ -2230,8 +2230,57 @@ svg {
   padding-top: 8px;
   margin-top: 4px;
 }
+.pay-method-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 22px 0 10px;
+}
+.pay-methods {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pay-method {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.pay-method:hover {
+  border-color: var(--line-2);
+}
+.pay-method:has(input:checked) {
+  border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green);
+}
+.pay-method:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.pay-method input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.pay-method .pm-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.pay-method .pm-text {
+  font-size: 13px;
+  color: var(--ink-2);
+}
 @media (max-width: 760px) {
-  .plans {
+  .plans,
+  .pay-methods {
     grid-template-columns: 1fr;
   }
 }

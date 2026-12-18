@@ -615,10 +615,13 @@ export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
   const cid = str(req.data?.companyId, 'company');
   const planId = req.data?.planId as PlanId;
   if (!planById(planId)) throw new HttpsError('invalid-argument', 'Unknown plan.');
+  // 'card' starts a subscription that renews itself (Paystack only renews cards).
+  // 'once' pays for one period with any method (mobile money, bank transfer, card) and does not renew.
+  const method = req.data?.method === 'once' ? 'once' : 'card';
   if (!can(await requireRole(cid, uid), 'billing.manage')) throw new HttpsError('permission-denied', 'Only the owner manages billing.');
   const company = await db.doc(`companies/${cid}`).get();
   if (company.get('plan.status') === 'active' && !company.get('plan.cancelAtPeriodEnd')) {
-    throw new HttpsError('failed-precondition', 'You already have an active plan. Cancel it first to switch plans.');
+    throw new HttpsError('failed-precondition', 'Your plan already renews automatically. Turn off auto-renew first to pay another way.');
   }
   const email = (await getAuth().getUser(uid)).email;
   if (!email) throw new HttpsError('failed-precondition', 'Your account needs an email address for receipts.');
@@ -628,9 +631,9 @@ export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
     email,
     amount: total,
     currency: fx.currency,
-    plan: await planCode(planId),
+    ...(method === 'card' ? { plan: await planCode(planId) } : { channels: ['mobile_money', 'card', 'bank_transfer', 'apple_pay'] }),
     callback_url: `${APP_URL.value()}/app/billing/return`,
-    metadata: { companyId: cid, planId, uid, usdTotal, rate: fx.rate },
+    metadata: { companyId: cid, planId, uid, usdTotal, rate: fx.rate, method },
   });
   // The charge is only honoured if it matches this record (see activateFromCharge).
   await db.doc(`checkouts/${data.reference}`).set({
@@ -640,6 +643,7 @@ export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
     currency: fx.currency,
     usdTotal,
     uid,
+    method,
     createdAt: FieldValue.serverTimestamp(),
   });
   return { url: data.authorization_url as string, reference: data.reference as string };
@@ -671,6 +675,7 @@ async function activateFromCharge(charge: any) {
 
   let companyId: string | undefined;
   let planId: PlanId | undefined;
+  let once = false;
   const checkout = await db.doc(`checkouts/${reference}`).get();
   if (checkout.exists) {
     if (charge.currency !== checkout.get('currency') || Number(charge.amount) < checkout.get('amount')) {
@@ -679,6 +684,7 @@ async function activateFromCharge(charge: any) {
     }
     companyId = checkout.get('companyId');
     planId = checkout.get('planId');
+    once = checkout.get('method') === 'once';
   } else {
     // Renewals: Paystack charges the saved card on one of our plans.
     const known = await knownPlan(planCodeUsed);
@@ -717,17 +723,20 @@ async function activateFromCharge(charge: any) {
       planId,
       paidAt: Timestamp.fromMillis(paidAt),
       channel: charge.channel ?? null,
+      method: once ? 'once' : 'card',
     });
     tx.update(ref, {
       'plan.status': 'active',
       'plan.planId': planId,
       'plan.currentPeriodEnd': Timestamp.fromDate(end),
-      'plan.cancelAtPeriodEnd': false,
+      // A one-off payment adds time but never renews, so the plan ends unless paid again.
+      'plan.cancelAtPeriodEnd': once,
+      'plan.renewal': once ? 'manual' : 'auto',
       ...(customerCode ? { 'billing.customerCode': customerCode } : {}),
-      ...(pending?.exists ? { 'billing.subscriptionCode': pending.get('subscriptionCode'), 'billing.emailToken': pending.get('emailToken') } : {}),
+      ...(pending?.exists && !once ? { 'billing.subscriptionCode': pending.get('subscriptionCode'), 'billing.emailToken': pending.get('emailToken') } : {}),
     });
     if (customerCode) tx.set(db.doc(`billingCustomers/${customerCode}`), { companyId });
-    if (pending?.exists) tx.delete(pending.ref);
+    if (pending?.exists && !once) tx.delete(pending.ref);
     fresh = true;
   });
   if (fresh) await audit(companyId, null, 'payment.received', { planId, amount: Number(charge.amount), currency: charge.currency, reference });
