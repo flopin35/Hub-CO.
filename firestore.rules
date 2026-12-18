@@ -73,8 +73,36 @@ service cloud.firestore {
           && (!('lastActive' in changed()) || request.resource.data.lastActive == request.time);
 
         match /reads/{ch} {
-          allow read, write: if isMember(cid) && me() == m;
+          allow read, delete: if isMember(cid) && me() == m;
+          allow create, update: if isMember(cid) && me() == m
+            && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time;
         }
+
+        // Per-person send counter: at most 60 messages a minute. Every message is
+        // written in the same batch as this counter (see messages below).
+        match /limits/{k} {
+          allow read: if isMember(cid) && me() == m;
+          allow create, update: if isMember(cid) && me() == m && k == 'send'
+            && request.resource.data.keys().hasOnly(['start', 'n', 'last'])
+            && request.resource.data.last == request.time
+            && (
+              // a new one-minute window
+              (request.resource.data.start == request.time && request.resource.data.n == 1
+                && (resource == null || request.time >= resource.data.start + duration.value(60, 's')))
+              // the next message in the current window
+              || (resource != null && request.resource.data.start == resource.data.start
+                && request.time < resource.data.start + duration.value(60, 's')
+                && request.resource.data.n == resource.data.n + 1 && request.resource.data.n <= 60)
+            );
+          allow delete: if false;
+        }
+      }
+
+      // Email addresses are kept apart from profiles so guests and members cannot
+      // harvest the company directory. Managers and up see them to manage people.
+      match /memberEmails/{m} {
+        allow read: if isMember(cid) && (myRank(cid) >= 30 || me() == m);
+        allow write: if false;
       }
 
       match /invites/{i} {
@@ -92,14 +120,31 @@ service cloud.firestore {
         function chanNow() { return get(/databases/$(database)/documents/companies/$(cid)/channels/$(ch)).data; }
         function inChannel() { return me() in chanNow().memberIds; }
 
+        // A hash of each channel key, published when the key is made. Devices refuse
+        // any key copy that does not match, so a member cannot plant a key of their own.
+        function validCommit(c) { return c is string && c.size() == 64; }
+
+        // Up to 5 people added at once, all of them members of this company, and no
+        // guests in public channels.
+        function okToAdd(uid) {
+          return exists(memberPath(cid, uid))
+            && (resource.data.kind != 'public' || get(memberPath(cid, uid)).data.role != 'guest');
+        }
+        function addedOk(l) {
+          return l.size() <= 5
+            && (l.size() < 1 || okToAdd(l[0])) && (l.size() < 2 || okToAdd(l[1])) && (l.size() < 3 || okToAdd(l[2]))
+            && (l.size() < 4 || okToAdd(l[3])) && (l.size() < 5 || okToAdd(l[4]));
+        }
+
         function validName(n) { return n is string && n.size() > 0 && n.size() <= 80; }
         function validTopic(d) { return !('topic' in d) || (d.topic is string && d.topic.size() <= 250); }
 
         function validNewChannel() {
           let d = request.resource.data;
-          return d.keys().hasOnly(['kind', 'name', 'topic', 'memberIds', 'createdBy', 'createdAt', 'keyVersion', 'rekeyNeeded'])
+          return d.keys().hasOnly(['kind', 'name', 'topic', 'memberIds', 'createdBy', 'createdAt', 'keyVersion', 'rekeyNeeded', 'keyCommits'])
             && d.createdBy == me() && me() in d.memberIds && d.memberIds is list && d.memberIds.size() <= 1000
             && d.createdAt == request.time && d.keyVersion == 1 && d.rekeyNeeded == false
+            && d.keyCommits is map && d.keyCommits.keys().hasOnly(['1']) && validCommit(d.keyCommits['1'])
             && validName(d.name) && validTopic(d)
             && (
               (d.kind == 'public' && myRank(cid) >= 30)
@@ -120,18 +165,24 @@ service cloud.firestore {
               // join a public channel
               (resource.data.kind == 'public' && myRank(cid) >= 20 && after == before.union([me()].toSet()))
               // add people to a channel you are in
-              || (me() in resource.data.memberIds && after.hasAll(before))
+              || (me() in resource.data.memberIds && after.hasAll(before)
+                  && addedOk(request.resource.data.memberIds.removeAll(resource.data.memberIds)))
               // leave
               || (after == before.difference([me()].toSet()))
             );
         }
 
         function rotation() {
+          let next = request.resource.data.keyVersion;
+          let commits = request.resource.data.get('keyCommits', {});
           return me() in resource.data.memberIds
-            && changed().hasOnly(['keyVersion', 'rekeyNeeded'])
+            && changed().hasOnly(['keyVersion', 'rekeyNeeded', 'keyCommits'])
             && (resource.data.rekeyNeeded == true || resource.data.keyVersion == 0)
-            && request.resource.data.keyVersion == resource.data.keyVersion + 1
-            && request.resource.data.rekeyNeeded == false;
+            && next == resource.data.keyVersion + 1
+            && request.resource.data.rekeyNeeded == false
+            && commits is map
+            && commits.diff(resource.data.get('keyCommits', {})).affectedKeys() == [string(next)].toSet()
+            && validCommit(commits[string(next)]);
         }
 
         function touch() {
@@ -154,19 +205,27 @@ service cloud.firestore {
 
         // One wrapped copy of every channel key version per member.
         match /keys/{u} {
+          // Only versions that already exist can be shared, at most 3 per write.
+          function okVersion(v) { return int(v) >= 1 && int(v) <= chanAfter().keyVersion; }
+          function versionsOk(l) {
+            return l.size() <= 3 && (l.size() < 1 || okVersion(l[0])) && (l.size() < 2 || okVersion(l[1])) && (l.size() < 3 || okVersion(l[2]));
+          }
           function validKeyDoc() {
             let target = get(memberPath(cid, u)).data;
             let d = request.resource.data;
+            let fresh = resource == null || resource.data.recipientFp != target.publicKeyFp;
             return d.keys().hasOnly(['recipientFp', 'versions']) && d.versions is map && d.versions.size() <= 500
               && d.recipientFp == target.publicKeyFp
-              && (resource == null
-                  || resource.data.recipientFp != target.publicKeyFp
-                  || (d.versions.diff(resource.data.versions).changedKeys().size() == 0
-                      && d.versions.diff(resource.data.versions).removedKeys().size() == 0));
+              && (fresh
+                  ? versionsOk(d.versions.keys())
+                  : (d.versions.diff(resource.data.versions).changedKeys().size() == 0
+                      && d.versions.diff(resource.data.versions).removedKeys().size() == 0
+                      && versionsOk(d.versions.keys().removeAll(resource.data.versions.keys()))));
           }
           allow read: if isMember(cid) && inChannel();
           allow create, update: if isMember(cid) && me() in chanAfter().memberIds && u in chanAfter().memberIds && validKeyDoc();
-          allow delete: if false;
+          // The recipient can throw away a copy that does not work, so teammates send a new one.
+          allow delete: if isMember(cid) && me() == u;
         }
 
         match /messages/{mid} {
@@ -175,6 +234,7 @@ service cloud.firestore {
           }
           allow read: if isMember(cid) && inChannel();
           allow create: if isMember(cid) && inChannel() && hasAccess(cid)
+            && getAfter(/databases/$(database)/documents/companies/$(cid)/members/$(me())/limits/send).data.last == request.time
             && request.resource.data.keys().hasOnly(['senderId', 'keyVersion', 'iv', 'ct', 'createdAt'])
             && request.resource.data.senderId == me()
             && request.resource.data.createdAt == request.time
@@ -188,16 +248,21 @@ service cloud.firestore {
             || ((resource.data.senderId == me() || myRank(cid) >= 40)
               && changed().hasOnly(['iv', 'ct', 'deleted', 'editedAt', 'reactions'])
               && request.resource.data.deleted == true && request.resource.data.ct == '' && request.resource.data.iv == '')
-            // react
-            || (changed().hasOnly(['reactions']) && request.resource.data.reactions is map
-              && request.resource.data.reactions.size() <= 30)
+            // react: everyone has their own list of up to 8 emoji, and only changes their own
+            || (changed().hasOnly(['reactions']) && resource.data.get('deleted', false) == false
+              && request.resource.data.reactions is map
+              && request.resource.data.reactions.diff(resource.data.get('reactions', {})).affectedKeys().hasOnly([me()])
+              && (!(me() in request.resource.data.reactions)
+                || (request.resource.data.reactions[me()] is list && request.resource.data.reactions[me()].size() <= 8)))
           );
           allow delete: if false;
         }
 
         match /typing/{u} {
           allow read: if isMember(cid) && inChannel();
-          allow write: if isMember(cid) && inChannel() && me() == u;
+          allow delete: if isMember(cid) && me() == u;
+          allow create, update: if isMember(cid) && inChannel() && me() == u
+            && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time;
         }
       }
     }

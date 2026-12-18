@@ -3,11 +3,19 @@
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
-import { Timestamp, arrayUnion, deleteField, doc, getDoc, getDocs, collection, query, where, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { Timestamp, arrayUnion, deleteField, doc, getDoc, getDocs, collection, query, where, setDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 
 let env;
 const day = 86400000;
 const PUB = '{"crv":"P-256","kty":"EC","x":"a","y":"b"}';
+const H = 'a'.repeat(64);
+const fresh = () => ({ start: serverTimestamp(), n: 1, last: serverTimestamp() });
+function send(db, uid, id, msg) {
+  const b = writeBatch(db);
+  b.set(doc(db, `companies/acme/channels/general/messages/${id}`), msg);
+  b.set(doc(db, `companies/acme/members/${uid}/limits/send`), fresh());
+  return b.commit();
+}
 const backup = { v: 1, salt: 's', iv: 'i', ct: 'c', iter: 600000 };
 
 beforeAll(async () => {
@@ -89,42 +97,46 @@ describe('channels and roles', () => {
     await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/secret'), { memberIds: arrayUnion('member') }));
   });
   it('only managers and up create public channels; members create private ones', async () => {
-    const ch = (kind, by) => ({ kind, name: 'x', memberIds: [by], createdBy: by, createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false });
+    const ch = (kind, by) => ({ kind, name: 'x', memberIds: [by], createdBy: by, createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false, keyCommits: { 1: H } });
     await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/p1'), ch('public', 'member')));
     await assertSucceeds(setDoc(doc(as('manager'), 'companies/acme/channels/p2'), ch('public', 'manager')));
     await assertSucceeds(setDoc(doc(as('member'), 'companies/acme/channels/p3'), ch('private', 'member')));
     await assertFails(setDoc(doc(as('guest'), 'companies/acme/channels/p4'), ch('private', 'guest')));
   });
   it('direct messages need the right id and two company members', async () => {
-    const dm = (a, b) => ({ kind: 'dm', name: 'dm', memberIds: [a, b].sort(), createdBy: 'member', createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false });
+    const dm = (a, b) => ({ kind: 'dm', name: 'dm', memberIds: [a, b].sort(), createdBy: 'member', createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false, keyCommits: { 1: H } });
     await assertSucceeds(setDoc(doc(as('member'), 'companies/acme/channels/dm_guest_member'), dm('member', 'guest')));
     await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/dm_member_spy'), dm('member', 'spy')));
     await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/dm_x'), dm('member', 'owner')));
   });
   it('messages must be sent as yourself', async () => {
     const msg = (s) => ({ senderId: s, keyVersion: 1, iv: 'a', ct: 'b', createdAt: serverTimestamp() });
-    await assertSucceeds(setDoc(doc(as('member'), 'companies/acme/channels/general/messages/a'), msg('member')));
-    await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/general/messages/b'), msg('owner')));
+    await assertSucceeds(send(as('member'), 'member', 'a', msg('member')));
+    await assertFails(send(as('member'), 'member', 'b', msg('owner')));
+    await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/general/messages/c'), msg('member')));
   });
   it('only the sender edits; sender or admins delete; anyone reacts', async () => {
     const ref = (u) => doc(as(u), 'companies/acme/channels/general/messages/m1');
     await assertFails(updateDoc(ref('manager'), { ct: 'z', iv: 'q', keyVersion: 1, editedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(ref('member'), { ct: 'z', iv: 'q', keyVersion: 1, editedAt: serverTimestamp() }));
-    await assertSucceeds(updateDoc(ref('manager'), { 'reactions.👍': arrayUnion('manager') }));
+    await assertSucceeds(updateDoc(ref('manager'), { 'reactions.manager': ['👍'] }));
     await assertFails(updateDoc(ref('manager'), { deleted: true, ct: '', iv: '', editedAt: serverTimestamp(), reactions: deleteField() }));
     await assertSucceeds(updateDoc(ref('admin'), { deleted: true, ct: '', iv: '', editedAt: serverTimestamp(), reactions: deleteField() }));
   });
   it('key copies cannot be overwritten while the recipient key is unchanged', async () => {
     const ref = doc(as('owner'), 'companies/acme/channels/general/keys/member');
     await assertFails(setDoc(ref, { recipientFp: 'fp-member', versions: { 1: { iv: 'EVIL', ct: 'EVIL', fromUid: 'owner', fromPub: PUB } } }));
+    await assertFails(setDoc(ref, { recipientFp: 'fp-member', versions: { 2: { iv: 'a', ct: 'b', fromUid: 'owner', fromPub: PUB } } }, { merge: true }));
+    await env.withSecurityRulesDisabled((c) => updateDoc(doc(c.firestore(), 'companies/acme/channels/general'), { keyVersion: 2, 'keyCommits.2': H }));
     await assertSucceeds(setDoc(ref, { recipientFp: 'fp-member', versions: { 2: { iv: 'a', ct: 'b', fromUid: 'owner', fromPub: PUB } } }, { merge: true }));
     await assertFails(setDoc(ref, { recipientFp: 'wrong-fp', versions: {} }));
   });
   it('key rotation only when needed, one version at a time', async () => {
-    await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 2, rekeyNeeded: false }));
+    await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 2, rekeyNeeded: false, 'keyCommits.2': H }));
     await env.withSecurityRulesDisabled((c) => updateDoc(doc(c.firestore(), 'companies/acme/channels/general'), { rekeyNeeded: true }));
-    await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 5, rekeyNeeded: false }));
-    await assertSucceeds(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 2, rekeyNeeded: false }));
+    await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 5, rekeyNeeded: false, 'keyCommits.5': H }));
+    await assertFails(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 2, rekeyNeeded: false }));
+    await assertSucceeds(updateDoc(doc(as('member'), 'companies/acme/channels/general'), { keyVersion: 2, rekeyNeeded: false, 'keyCommits.2': H }));
   });
 });
 
@@ -132,6 +144,6 @@ describe('plan enforcement', () => {
   it('an expired trial makes the company read-only', async () => {
     await seed({ trialEndsInDays: -1 });
     await assertSucceeds(getDocs(collection(as('member'), 'companies/acme/channels/general/messages')));
-    await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/general/messages/late'), { senderId: 'member', keyVersion: 1, iv: 'a', ct: 'b', createdAt: serverTimestamp() }));
+    await assertFails(send(as('member'), 'member', 'late', { senderId: 'member', keyVersion: 1, iv: 'a', ct: 'b', createdAt: serverTimestamp() }));
   });
 });
