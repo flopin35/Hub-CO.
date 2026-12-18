@@ -10,8 +10,10 @@ import './styles/landing.css';
 import { detectPlatform } from './lib/platform';
 import { captureInstallPrompt } from './lib/install';
 import { applyTheme } from './lib/theme';
+import { watchForStaleBuild } from './lib/staleBuild';
 import App from './App';
 
+watchForStaleBuild();
 detectPlatform();
 captureInstallPrompt();
 applyTheme();

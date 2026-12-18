@@ -6,7 +6,7 @@
       "destination": "https://europe-west1-funproject-7f774.cloudfunctions.net/paystackWebhook"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/).*)",
       "destination": "/index.html"
     }
   ],

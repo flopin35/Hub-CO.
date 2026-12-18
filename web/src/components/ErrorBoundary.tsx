@@ -1,12 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-
-const RELOAD_KEY = 'hubco:chunk-reload';
-
-/** After a new release, an open tab can ask for files that no longer exist. */
-function isStaleChunk(e: unknown) {
-  const msg = String((e as Error)?.message ?? e);
-  return /dynamically imported module|Importing a module script failed|error loading dynamically imported|Failed to fetch/i.test(msg);
-}
+import { clearStaleGuardSoon, isStaleChunk, recoverFromStaleBuild } from '../lib/staleBuild';
 
 /**
  * Catches a crash anywhere below it and shows a way out, instead of a blank
@@ -21,15 +14,11 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Hub CO crashed', error, info.componentStack);
-    if (isStaleChunk(error) && !sessionStorage.getItem(RELOAD_KEY)) {
-      sessionStorage.setItem(RELOAD_KEY, '1');
-      location.reload();
-    }
+    if (isStaleChunk(error)) void recoverFromStaleBuild();
   }
 
   componentDidMount() {
-    // A successful start clears the one-reload guard for the next update.
-    setTimeout(() => sessionStorage.removeItem(RELOAD_KEY), 10_000);
+    clearStaleGuardSoon();
   }
 
   render() {
