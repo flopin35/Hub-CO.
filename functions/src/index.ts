@@ -534,7 +534,10 @@ async function paystack(method: 'GET' | 'POST', path: string, body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = (await res.json().catch(() => ({}))) as { status?: boolean; message?: string; data?: any };
-  if (!res.ok || !json.status) throw new HttpsError('unavailable', `Payment provider error: ${json.message ?? res.status}`);
+  if (!res.ok || !json.status) {
+    console.error('paystack error', method, path.split('?')[0], res.status, json.message);
+    throw new HttpsError('unavailable', `Payment provider error: ${json.message ?? res.status}`);
+  }
   return json.data;
 }
 
@@ -733,11 +736,13 @@ async function activateFromCharge(charge: any) {
 /** Called when the browser returns from Paystack, so access starts without waiting for the webhook. */
 export const verifyCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
   const uid = requireAuth(req);
-  const reference = str(req.data?.reference, 'reference');
-  const tx = await paystack('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
+  const reference = str(req.data?.reference, 'reference', 100);
+  // Check the reference is one of ours, for this person's company, before asking Paystack,
+  // so made-up references cannot be used to spam Paystack with lookups.
   const checkout = await db.doc(`checkouts/${reference}`).get();
   const cid = checkout.get('companyId') as string | undefined;
   if (!cid || !(await memberRole(cid, uid))) throw new HttpsError('permission-denied', 'This payment is not for your company.');
+  const tx = await paystack('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
   if (tx.status !== 'success') return { status: tx.status as string, companyId: cid };
   await activateFromCharge(tx);
   return { status: 'success', companyId: cid };

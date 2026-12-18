@@ -18,6 +18,7 @@ page.on('console', (m) => {
 page.on('pageerror', (e) => problems.push(`pageerror: ${e.message.slice(0, 240)}`));
 
 let created = false;
+let uid = '';
 try {
   const res = await page.goto(SITE + '/');
   console.log('CSP header present:', !!res.headers()['content-security-policy']);
@@ -48,7 +49,6 @@ try {
   problems.push(`step failed: ${e.message.split('\n')[0]}`);
   await page.screenshot({ path: 'smoke-failure.png' }).catch(() => undefined);
 } finally {
-  let uid = '';
   if (created) {
     uid = await page
       .evaluate(

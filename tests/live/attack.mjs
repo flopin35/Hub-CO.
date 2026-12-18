@@ -125,7 +125,7 @@ async function main() {
   // --- insider tricks in their own company
   await blocked('cannot give yourself a paid plan', updateDoc(doc(A.db, 'companies', ac), { 'plan.status': 'active' }));
   await blocked('cannot hand ownership to yourself', A.call('changeRole', { companyId: ac, uid: A.uid, role: 'owner' }), ['invalid-argument']);
-  await blocked('a made-up payment reference is refused', A.call('verifyCheckout', { reference: `fake_${stamp}` }), ['permission-denied', 'not-found', 'invalid', 'failed', 'internal']);
+  await blocked('a made-up payment reference is refused before asking Paystack', A.call('verifyCheckout', { reference: `fake_${stamp}` }), ['permission-denied']);
   await blocked('cannot plant a future channel key', setDoc(doc(A.db, 'companies', ac, 'channels', 'general', 'keys', A.uid), { recipientFp: 'x', versions: { 9: { iv: 'a', ct: 'b', fromUid: A.uid, fromPub: 'p' } } }));
 
   // Flooding: 60 messages a minute, then refused.
