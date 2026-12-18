@@ -16,6 +16,8 @@ import { auth, db } from '../lib/firebase';
 import { WrongPasswordError, createIdentity, openIdentity, resealIdentity, type IdentityKeys } from '../lib/crypto';
 import { forgetIdentity, loadIdentity, saveIdentity } from '../lib/keystore';
 import type { UserDoc } from '../lib/types';
+import { deviceId, forgetSession, touchSession } from '../lib/sessions';
+import { withCode } from '../lib/mfa';
 
 type Status = 'loading' | 'signedOut' | 'needsUnlock' | 'ready';
 
@@ -32,6 +34,8 @@ interface Session {
   changePassword(current: string, next: string): Promise<void>;
   updateName(name: string): Promise<void>;
   signOut(): Promise<void>;
+  /** Checks the password, signs out every other device, and keeps this one signed in. */
+  signOutOthers(password: string): Promise<void>;
 }
 
 const Ctx = createContext<Session | null>(null);
@@ -55,6 +59,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [identity, setIdentity] = useState<IdentityKeys | null>(null);
   const [localChecked, setLocalChecked] = useState(false);
   const pendingPassword = useRef<string | null>(null);
+  const keepThisDevice = useRef(false);
 
   useEffect(
     () =>
@@ -80,6 +85,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       () => setProfile(null),
     );
   }, [user]);
+
+  // Signed out from another device: leave if this sign-in is older than that.
+  useEffect(() => {
+    if (!user || !profile) return;
+    const revokedAt = profile.sessionsRevokedAt?.toMillis?.();
+    let stop = false;
+    void (async () => {
+      if (revokedAt && !keepThisDevice.current) {
+        const t = await user.getIdTokenResult().catch(() => null);
+        const signedInAt = t ? Date.parse(t.authTime) : Date.now();
+        if (!stop && signedInAt < revokedAt - 1000) {
+          sessionStorage.setItem('hubco-signout-reason', 'elsewhere');
+          await forgetIdentity(user.uid);
+          setIdentity(null);
+          await fbSignOut(auth);
+          return;
+        }
+      }
+      if (!stop) void touchSession(user.uid);
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [user, profile]);
 
   // Device key: use the one stored on this device if it still matches the account.
   useEffect(() => {
@@ -132,44 +161,51 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       companyIds: prof?.companyIds ?? [],
     };
     if (prof) {
-      await updateDoc(doc(db, 'users', u.uid), { publicKey: data.publicKey, publicKeyFp: data.publicKeyFp, keyBackup: backup });
+      await updateDoc(doc(db, 'users', u.uid), {
+        publicKey: data.publicKey,
+        publicKeyFp: data.publicKeyFp,
+        keyBackup: backup,
+      });
       // Publish the new key in every company so teammates can share channel keys again.
       const batch = writeBatch(db);
       for (const cid of prof.companyIds) {
-        batch.update(doc(db, 'companies', cid, 'members', u.uid), { publicKey: data.publicKey, publicKeyFp: data.publicKeyFp });
+        batch.update(doc(db, 'companies', cid, 'members', u.uid), {
+          publicKey: data.publicKey,
+          publicKeyFp: data.publicKeyFp,
+        });
       }
       await batch.commit();
     } else {
-      await setDoc(doc(db, 'users', u.uid), { ...data, createdAt: serverTimestamp() });
+      await setDoc(doc(db, 'users', u.uid), {
+        ...data,
+        createdAt: serverTimestamp(),
+      });
     }
     await saveIdentity(u.uid, keys);
     setIdentity(keys);
   }, []);
 
-  const signUp = useCallback(
-    async (name: string, email: string, password: string) => {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
-      await updateProfile(cred.user, { displayName: name });
-      const { keys, backup } = await createIdentity(password);
-      await setDoc(doc(db, 'users', cred.user.uid), {
-        displayName: name,
-        email: cred.user.email ?? email,
-        publicKey: keys.publicJwk,
-        publicKeyFp: keys.fingerprint,
-        keyBackup: backup,
-        companyIds: [],
-        createdAt: serverTimestamp(),
-      });
-      await saveIdentity(cred.user.uid, keys);
-      setIdentity(keys);
-      sendEmailVerification(cred.user).catch(() => undefined);
-    },
-    [],
-  );
+  const signUp = useCallback(async (name: string, email: string, password: string) => {
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    await updateProfile(cred.user, { displayName: name });
+    const { keys, backup } = await createIdentity(password);
+    await setDoc(doc(db, 'users', cred.user.uid), {
+      displayName: name,
+      email: cred.user.email ?? email,
+      publicKey: keys.publicJwk,
+      publicKeyFp: keys.fingerprint,
+      keyBackup: backup,
+      companyIds: [],
+      createdAt: serverTimestamp(),
+    });
+    await saveIdentity(cred.user.uid, keys);
+    setIdentity(keys);
+    sendEmailVerification(cred.user).catch(() => undefined);
+  }, []);
 
   const signIn = useCallback(async (email: string, password: string) => {
     pendingPassword.current = password;
-    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const cred = await withCode(() => signInWithEmailAndPassword(auth, email, password));
     // Open the key right away so the user lands straight in their chats.
     const snap = await getDoc(doc(db, 'users', cred.user.uid));
     if (snap.exists()) {
@@ -203,7 +239,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     async (password: string) => {
       if (!user) return;
       // Prove the password is the current account password before replacing keys.
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email ?? '', password));
+      await withCode(() => reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email ?? '', password)));
       const { keys, backup } = await createIdentity(password);
       await publishKey(user, keys, profile ?? null, backup);
     },
@@ -213,7 +249,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const changePassword = useCallback(
     async (current: string, next: string) => {
       if (!user || !profile) return;
-      await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email ?? '', current));
+      await withCode(() => reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email ?? '', current)));
       const backup = await resealIdentity(profile.keyBackup, current, next).catch((e) => {
         if (e instanceof WrongPasswordError) throw new KeyMismatchError();
         throw e;
@@ -230,7 +266,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       await updateProfile(user, { displayName: name });
       await updateDoc(doc(db, 'users', user.uid), { displayName: name });
       const batch = writeBatch(db);
-      for (const cid of profile.companyIds) batch.update(doc(db, 'companies', cid, 'members', user.uid), { displayName: name });
+      for (const cid of profile.companyIds)
+        batch.update(doc(db, 'companies', cid, 'members', user.uid), {
+          displayName: name,
+        });
       await batch.commit();
     },
     [user, profile],
@@ -245,10 +284,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const batch = writeBatch(db);
       devices?.docs.forEach((d) => d.id === mine && batch.delete(d.ref));
       await batch.commit().catch(() => undefined);
+      await forgetSession(user.uid);
     }
     setIdentity(null);
     await fbSignOut(auth);
   }, [user]);
+
+  const signOutOthers = useCallback(
+    async (password: string) => {
+      const email = user?.email;
+      if (!user || !email) return;
+      await withCode(() => reauthenticateWithCredential(user, EmailAuthProvider.credential(email, password)));
+      keepThisDevice.current = true;
+      try {
+        const { api } = await import('../lib/api');
+        await api.signOutOtherDevices({ keep: deviceId() });
+        // Our own refresh token was revoked too; sign straight back in.
+        await withCode(() => signInWithEmailAndPassword(auth, email, password));
+        await touchSession(auth.currentUser!.uid, true);
+      } finally {
+        keepThisDevice.current = false;
+      }
+    },
+    [user],
+  );
 
   const value = useMemo<Session>(
     () => ({
@@ -263,8 +322,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       changePassword,
       updateName,
       signOut,
+      signOutOthers,
     }),
-    [status, user, profile, identity, signUp, signIn, unlock, replaceIdentity, changePassword, updateName, signOut],
+    [status, user, profile, identity, signUp, signIn, unlock, replaceIdentity, changePassword, updateName, signOut, signOutOthers],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

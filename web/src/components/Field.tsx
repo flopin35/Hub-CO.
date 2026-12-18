@@ -49,19 +49,44 @@ export function PasswordInput(props: InputHTMLAttributes<HTMLInputElement>) {
 }
 
 /** Rough password strength: length and variety, no external dictionary. */
-export function strength(pw: string): { score: 0 | 1 | 2 | 3 | 4; label: string } {
-  let s = 0;
-  if (pw.length >= 10) s++;
-  if (pw.length >= 14) s++;
-  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) s++;
-  if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) s++;
-  if (pw.length < 10) s = Math.min(s, 1);
-  const labels = ['Too short', 'Weak', 'Fair', 'Good', 'Strong'];
+// Passwords people pick most often. Anything close to these is rejected.
+const COMMON = [
+  'password', 'passw0rd', 'qwerty', 'qwertyuiop', 'letmein', 'welcome', 'admin', 'iloveyou', 'monkey', 'dragon',
+  'football', 'baseball', 'sunshine', 'princess', 'master', 'shadow', 'superman', 'trustno1', 'abc123', 'starwars',
+  'whatever', 'freedom', 'hello', 'charlie', 'jesus', 'blessed', 'ghana', 'accra', 'kumasi', 'hubco', 'company',
+  'changeme', 'secret', 'login', 'computer', 'michael', 'jennifer', 'samsung', 'iphone', 'google',
+];
+
+function weakPattern(pw: string, personal: string[]): boolean {
+  const p = pw.toLowerCase();
+  const core = p.replace(/[^a-z]/g, '');
+  if (COMMON.some((c) => core === c || (core.startsWith(c) && core.length - c.length <= 2))) return true;
+  if (/^(.)\1+$/.test(p)) return true; // aaaaaaaaaa
+  if ('01234567890123456789abcdefghijklmnopqrstuvwxyz'.includes(p) || '98765432109876543210'.includes(p)) return true;
+  if (/^(.{1,3})\1{3,}$/.test(p)) return true; // abcabcabcabc
+  return personal.some((w) => w.length >= 4 && p.includes(w.toLowerCase()));
+}
+
+/**
+ * 0 to 4. Length counts most: a long passphrase of plain words is strong.
+ * Common passwords and ones built from your own name or email score 0.
+ */
+export function strength(pw: string, personal: string[] = []): { score: 0 | 1 | 2 | 3 | 4; label: string } {
+  const labels = ['Too easy to guess', 'Weak', 'Fair', 'Good', 'Strong'];
+  if (pw.length < 10) return { score: pw.length ? 1 : 0, label: pw.length ? 'Too short, use 10 or more characters' : labels[0] };
+  if (weakPattern(pw, personal)) return { score: 0, label: labels[0] };
+  let s = 1;
+  if (pw.length >= 12) s++;
+  if (pw.length >= 16) s++;
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
+  if (kinds >= 3) s++;
+  if (new Set(pw).size < 5) s = Math.min(s, 1);
+  s = Math.min(s, 4);
   return { score: s as 0 | 1 | 2 | 3 | 4, label: labels[s] };
 }
 
-export function StrengthMeter({ password }: { password: string }) {
-  const { score, label } = strength(password);
+export function StrengthMeter({ password, personal = [] }: { password: string; personal?: string[] }) {
+  const { score, label } = strength(password, personal);
   const colors = ['var(--danger)', 'var(--danger)', 'var(--ember)', 'var(--green)', 'var(--green)'];
   if (!password) return null;
   return (

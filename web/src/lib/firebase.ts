@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { ReCaptchaEnterpriseProvider, initializeAppCheck } from 'firebase/app-check';
 import { connectAuthEmulator, getAuth } from 'firebase/auth';
 import {
   connectFirestoreEmulator,
@@ -27,6 +28,12 @@ const config = !env.VITE_FIREBASE_API_KEY
     };
 
 export const app = initializeApp(config);
+
+// App Check proves requests come from this site, not from a script using the
+// public config. Turned on by setting VITE_RECAPTCHA_SITE_KEY (reCAPTCHA Enterprise).
+if (!usingEmulators && env.VITE_RECAPTCHA_SITE_KEY) {
+  initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(env.VITE_RECAPTCHA_SITE_KEY), isTokenAutoRefreshEnabled: true });
+}
 export const auth = getAuth(app);
 export const db = initializeFirestore(app, {
   // Offline cache makes the app open instantly and keeps working on bad networks.

@@ -34,7 +34,7 @@ service cloud.firestore {
     }
 
     function validUser(d) {
-      return d.keys().hasOnly(['displayName', 'email', 'publicKey', 'publicKeyFp', 'keyBackup', 'companyIds', 'createdAt'])
+      return d.keys().hasOnly(['displayName', 'email', 'publicKey', 'publicKeyFp', 'keyBackup', 'companyIds', 'createdAt', 'sessionsRevokedAt'])
         && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 80
         && d.email is string && d.email.size() <= 200
         && d.publicKey is string && d.publicKey.size() < 400
@@ -45,7 +45,16 @@ service cloud.firestore {
     match /users/{u} {
       allow read: if signedIn() && me() == u;
       allow create: if signedIn() && me() == u && request.resource.data.companyIds == [] && validUser(request.resource.data);
-      allow update: if signedIn() && me() == u && !changed().hasAny(['companyIds', 'createdAt']) && validUser(request.resource.data);
+      allow update: if signedIn() && me() == u && !changed().hasAny(['companyIds', 'createdAt', 'sessionsRevokedAt']) && validUser(request.resource.data);
+
+      // Where this person is signed in. Only they see the list.
+      match /sessions/{s} {
+        allow read, delete: if signedIn() && me() == u;
+        allow create, update: if signedIn() && me() == u
+          && request.resource.data.keys().hasOnly(['label', 'lastSeen'])
+          && request.resource.data.label is string && request.resource.data.label.size() <= 80
+          && request.resource.data.lastSeen == request.time;
+      }
       allow delete: if false;
 
       match /devices/{d} {
@@ -104,6 +113,12 @@ service cloud.firestore {
             );
           allow delete: if false;
         }
+      }
+
+      // Security log, written only by Cloud Functions. Admins and the owner read it.
+      match /audit/{id} {
+        allow read: if isMember(cid) && myRank(cid) >= 40;
+        allow write: if false;
       }
 
       // Email addresses are kept apart from profiles so guests and members cannot

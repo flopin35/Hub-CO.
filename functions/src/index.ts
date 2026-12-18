@@ -10,10 +10,13 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import * as crypto from 'node:crypto';
 import { assignableRoles, can, isRole, outranks, type Role } from '../../shared/roles';
-import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, planById, priceBreakdown, toLocalMinor, type Plan, type PlanId } from '../../shared/billing';
+import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, hasAccess, planById, priceBreakdown, toLocalMinor, type Plan, type PlanId } from '../../shared/billing';
 
 initializeApp();
-setGlobalOptions({ region: 'europe-west1', maxInstances: 20 });
+// ENFORCE_APP_CHECK=true makes every callable refuse requests that do not come
+// from the real Hub CO site (see README, App Check). Leave false until the site
+// sends App Check tokens, or everyone is locked out.
+setGlobalOptions({ region: 'europe-west1', maxInstances: 20, enforceAppCheck: process.env.ENFORCE_APP_CHECK === 'true' });
 
 const db = getFirestore();
 const PAYSTACK_SECRET = defineSecret('PAYSTACK_SECRET_KEY');
@@ -49,6 +52,31 @@ async function requireRole(cid: string, uid: string): Promise<Role> {
   const role = await memberRole(cid, uid);
   if (!role) throw new HttpsError('permission-denied', 'You are not a member of this company.');
   return role;
+}
+
+/**
+ * Security log: who did what, readable by admins and the owner. Names are
+ * copied in so entries still read well after someone leaves.
+ */
+async function audit(cid: string, actor: string | null, action: string, details: Record<string, unknown> = {}) {
+  try {
+    const names: Record<string, string> = {};
+    const ids = [actor, typeof details.target === 'string' ? details.target : null].filter(Boolean) as string[];
+    if (ids.length) {
+      const snaps = await db.getAll(...ids.map((u) => db.doc(`companies/${cid}/members/${u}`)));
+      snaps.forEach((d, i) => (names[ids[i]] = d.get('displayName') ?? ''));
+    }
+    await db.collection(`companies/${cid}/audit`).add({
+      at: FieldValue.serverTimestamp(),
+      action,
+      actor,
+      actorName: actor ? (names[actor] ?? '') : 'Hub CO',
+      ...details,
+      ...(typeof details.target === 'string' ? { targetName: details.targetName ?? names[details.target] ?? '' } : {}),
+    });
+  } catch (e) {
+    console.error('audit failed', cid, action, e);
+  }
 }
 
 function sha256(s: string) {
@@ -110,6 +138,7 @@ export const createCompany = onCall(async (req) => {
   });
   batch.update(user.ref, { companyIds: FieldValue.arrayUnion(company.id) });
   await batch.commit();
+  await audit(company.id, uid, 'company.created', { name });
   return { companyId: company.id, trial: !claimed };
 });
 
@@ -118,7 +147,9 @@ export const renameCompany = onCall(async (req) => {
   const cid = str(req.data?.companyId, 'company');
   const name = str(req.data?.name, 'company name', 80);
   if (!can(await requireRole(cid, uid), 'company.edit')) throw new HttpsError('permission-denied', 'Only admins can rename the company.');
+  const before = (await db.doc(`companies/${cid}`).get()).get('name');
   await db.doc(`companies/${cid}`).update({ name });
+  await audit(cid, uid, 'company.renamed', { from: before ?? '', to: name });
   return { ok: true };
 });
 
@@ -147,6 +178,7 @@ export const createInvite = onCall(async (req) => {
     maxUses: email ? 1 : 50,
     revoked: false,
   });
+  await audit(cid, uid, 'invite.created', { role, email: email || null });
   return { inviteId: ref.id, code: `${cid}.${ref.id}.${token}` };
 });
 
@@ -155,7 +187,10 @@ export const revokeInvite = onCall(async (req) => {
   const cid = str(req.data?.companyId, 'company');
   const inviteId = str(req.data?.inviteId, 'invite');
   if (!can(await requireRole(cid, uid), 'members.invite')) throw new HttpsError('permission-denied', 'You cannot manage invites.');
-  await db.doc(`companies/${cid}/invites/${inviteId}`).update({ revoked: true });
+  const inv = await db.doc(`companies/${cid}/invites/${inviteId}`).get();
+  if (!inv.exists) return { ok: true };
+  await inv.ref.update({ revoked: true });
+  await audit(cid, uid, 'invite.revoked', { role: inv.get('role'), email: inv.get('email') ?? null });
   return { ok: true };
 });
 
@@ -191,7 +226,9 @@ export const acceptInvite = onCall(async (req) => {
   const memberRef = db.doc(`companies/${cid}/members/${uid}`);
   const autoJoin = await db.collection(`companies/${cid}/channels`).where('autoJoin', '==', true).get();
 
+  let joined: { role: Role; by: string } | null = null;
   await db.runTransaction(async (tx) => {
+    joined = null;
     const [invite, user, existing] = await Promise.all([tx.get(ref), tx.get(userRef), tx.get(memberRef)]);
     if (existing.exists) return; // already a member, nothing to do
     if (!user.exists || !user.get('publicKey')) throw new HttpsError('failed-precondition', 'Finish setting up your account first.');
@@ -222,7 +259,10 @@ export const acceptInvite = onCall(async (req) => {
     if (role !== 'guest') {
       for (const ch of autoJoin.docs) tx.update(ch.ref, { memberIds: FieldValue.arrayUnion(uid) });
     }
+    joined = { role, by: invite.get('createdBy') };
   });
+  const j = joined as { role: Role; by: string } | null;
+  if (j) await audit(cid, uid, 'member.joined', { role: j.role, invitedBy: j.by });
   return { companyId: cid };
 });
 
@@ -248,12 +288,14 @@ export const changeRole = onCall(async (req) => {
     batch.update(db.doc(`companies/${cid}/members/${uid}`), { role: 'admin' });
     batch.update(db.doc(`companies/${cid}`), { ownerId: target });
     await batch.commit();
+    await audit(cid, uid, 'owner.transferred', { target });
     return { ok: true };
   }
   if (!can(mine, 'members.changeRole') || !outranks(mine, theirs) || !assignableRoles(mine).includes(role)) {
     throw new HttpsError('permission-denied', 'Your role cannot make that change.');
   }
   await db.doc(`companies/${cid}/members/${target}`).update({ role });
+  await audit(cid, uid, 'role.changed', { target, from: theirs, to: role });
   if (role === 'guest') {
     // Guests only keep the private channels they were added to.
     const pub = await db.collection(`companies/${cid}/channels`).where('kind', '==', 'public').where('memberIds', 'array-contains', target).get();
@@ -298,7 +340,9 @@ export const removeMember = onCall(async (req) => {
   } else if (!can(mine, 'members.remove') || !outranks(mine, theirs)) {
     throw new HttpsError('permission-denied', 'Your role cannot remove this person.');
   }
+  const targetName = (await db.doc(`companies/${cid}/members/${target}`).get()).get('displayName') ?? '';
   await removeFromCompany(cid, target);
+  await audit(cid, uid, target === uid ? 'member.left' : 'member.removed', { target, targetName, role: theirs });
   return { ok: true };
 });
 
@@ -333,7 +377,50 @@ export const deleteChannel = onCall(async (req) => {
   if (!ch.exists) return { ok: true };
   if (ch.get('createdBy') !== uid && !can(mine, 'channels.manageAny')) throw new HttpsError('permission-denied', 'Only the creator or an admin can delete this channel.');
   await db.recursiveDelete(ref);
+  await audit(cid, uid, 'channel.deleted', { name: ch.get('kind') === 'dm' ? 'direct message' : ch.get('name') });
   await getStorage().bucket().deleteFiles({ prefix: `companies/${cid}/channels/${chId}/` }).catch(() => undefined);
+  return { ok: true };
+});
+
+// ---------- file uploads ----------
+
+const MAX_UPLOAD = 25 * 1024 * 1024 + 1024; // 25 MB file plus encryption overhead
+const DAILY_PER_PERSON = 1024 * 1024 * 1024; // 1 GB a day
+const DAILY_PER_COMPANY = 5 * 1024 * 1024 * 1024; // 5 GB a day
+
+/**
+ * Every upload is reserved here first. Storage rules only accept a file that
+ * matches a reservation, so uploads need an active plan, channel membership,
+ * and stay within daily limits that protect against runaway storage bills.
+ */
+export const reserveUpload = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const cid = str(req.data?.companyId, 'company');
+  const chId = str(req.data?.channelId, 'channel');
+  const fileId = str(req.data?.fileId, 'file');
+  const size = Number(req.data?.size);
+  if (!/^[A-Za-z0-9]{20}$/.test(fileId)) throw new HttpsError('invalid-argument', 'Bad file id.');
+  if (!Number.isInteger(size) || size <= 0 || size > MAX_UPLOAD) throw new HttpsError('invalid-argument', 'Files can be up to 25 MB.');
+  await requireRole(cid, uid);
+  const [company, ch] = await Promise.all([db.doc(`companies/${cid}`).get(), db.doc(`companies/${cid}/channels/${chId}`).get()]);
+  if (!ch.exists || !(ch.get('memberIds') ?? []).includes(uid)) throw new HttpsError('permission-denied', 'You are not in this conversation.');
+  const p = company.get('plan') ?? {};
+  const plan = { ...p, trialEndsAt: p.trialEndsAt?.toMillis?.() ?? 0, currentPeriodEnd: p.currentPeriodEnd?.toMillis?.() ?? null };
+  if (!hasAccess(plan)) throw new HttpsError('failed-precondition', 'This company’s plan has ended, so files cannot be sent.');
+
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = db.doc(`companies/${cid}/usage/${day}`);
+  const reservation = db.doc(`companies/${cid}/uploads/${fileId}`);
+  await db.runTransaction(async (tx) => {
+    const [u, existing] = await Promise.all([tx.get(usage), tx.get(reservation)]);
+    if (existing.exists) throw new HttpsError('already-exists', 'This file was already sent.');
+    const mine = (u.get(`byUser.${uid}`) ?? 0) + size;
+    const total = (u.get('bytes') ?? 0) + size;
+    if (mine > DAILY_PER_PERSON) throw new HttpsError('resource-exhausted', 'You have sent 1 GB of files today. Try again tomorrow.');
+    if (total > DAILY_PER_COMPANY) throw new HttpsError('resource-exhausted', 'Your company has sent 5 GB of files today. Try again tomorrow.');
+    tx.set(usage, { bytes: total, files: (u.get('files') ?? 0) + 1, byUser: { [uid]: mine } }, { merge: true });
+    tx.set(reservation, { uid, ch: chId, size, at: FieldValue.serverTimestamp() });
+  });
   return { ok: true };
 });
 
@@ -362,6 +449,25 @@ async function purgeCompany(cid: string) {
   await db.recursiveDelete(ref);
   await getStorage().bucket().deleteFiles({ prefix: `companies/${cid}/` }).catch(() => undefined);
 }
+
+/**
+ * Signs this person out everywhere: refresh tokens stop working, and open apps
+ * notice sessionsRevokedAt on their profile and sign out. The device that asked
+ * signs straight back in with the password it just checked.
+ */
+export const signOutOtherDevices = onCall(async (req) => {
+  const uid = requireAuth(req);
+  const keep = typeof req.data?.keep === 'string' ? req.data.keep.slice(0, 64) : '';
+  await getAuth().revokeRefreshTokens(uid);
+  const after = (await getAuth().getUser(uid)).tokensValidAfterTime;
+  const at = after ? Date.parse(after) : Date.now();
+  await db.doc(`users/${uid}`).update({ sessionsRevokedAt: Timestamp.fromMillis(at) });
+  const sessions = await db.collection(`users/${uid}/sessions`).listDocuments();
+  await Promise.all(sessions.filter((s) => s.id !== keep).map((s) => s.delete()));
+  const devices = await db.collection(`users/${uid}/devices`).listDocuments();
+  await Promise.all(devices.filter((d) => d.id !== keep).map((d) => d.delete()));
+  return { ok: true };
+});
 
 /** Google Play requires in-app account deletion. */
 export const deleteAccount = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
@@ -596,7 +702,9 @@ async function activateFromCharge(charge: any) {
   end.setMonth(end.getMonth() + plan.months);
 
   const processed = ref.collection('payments').doc(reference);
+  let fresh = false;
   await db.runTransaction(async (tx) => {
+    fresh = false;
     if ((await tx.get(processed)).exists) return; // webhook and redirect both report the same charge
     tx.set(processed, {
       reference,
@@ -617,7 +725,9 @@ async function activateFromCharge(charge: any) {
     });
     if (customerCode) tx.set(db.doc(`billingCustomers/${customerCode}`), { companyId });
     if (pending?.exists) tx.delete(pending.ref);
+    fresh = true;
   });
+  if (fresh) await audit(companyId, null, 'payment.received', { planId, amount: Number(charge.amount), currency: charge.currency, reference });
 }
 
 /** Called when the browser returns from Paystack, so access starts without waiting for the webhook. */
@@ -643,6 +753,7 @@ export const cancelSubscription = onCall({ secrets: [PAYSTACK_SECRET] }, async (
   const token = snap.get('billing.emailToken');
   if (code && token) await paystack('POST', '/subscription/disable', { code, token });
   await ref.update({ 'plan.cancelAtPeriodEnd': true });
+  await audit(cid, uid, 'billing.renewOff');
   return { ok: true };
 });
 
@@ -695,7 +806,10 @@ export const paystackWebhook = onRequest({ secrets: [PAYSTACK_SECRET] }, async (
       }
       case 'invoice.payment_failed': {
         const ref = await companyForCustomer(data?.customer?.customer_code);
-        if (ref) await ref.update({ 'plan.status': 'past_due' });
+        if (ref) {
+          await ref.update({ 'plan.status': 'past_due' });
+          await audit(ref.id, null, 'payment.failed');
+        }
         break;
       }
     }

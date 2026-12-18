@@ -22,6 +22,8 @@ export const api = {
   createInvite: call<{ companyId: string; role: Role; email?: string }, { inviteId: string; code: string }>('createInvite'),
   revokeInvite: call<{ companyId: string; inviteId: string }, { ok: true }>('revokeInvite'),
   previewInvite: call<{ code: string }, { companyName: string; role: Role; invitedBy: string | null; email: string | null }>('previewInvite'),
+  reserveUpload: call<{ companyId: string; channelId: string; fileId: string; size: number }, { ok: true }>('reserveUpload'),
+  signOutOtherDevices: call<{ keep: string }, { ok: true }>('signOutOtherDevices'),
   acceptInvite: call<{ code: string }, { companyId: string }>('acceptInvite'),
   changeRole: call<{ companyId: string; uid: string; role: Role }, { ok: true }>('changeRole'),
   removeMember: call<{ companyId: string; uid: string }, { ok: true }>('removeMember'),

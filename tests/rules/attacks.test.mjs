@@ -140,4 +140,26 @@ describe('junk and privacy', () => {
     await assertFails(getDoc(doc(as('bob'), 'companies/acme/members/member/mutes/general')));
     await assertSucceeds(deleteDoc(doc(as('member'), 'companies/acme/members/member/mutes/general')));
   });
+  it('security log is for admins and the owner, and nobody can write it', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'companies/acme/audit/a1'), { action: 'member.joined', at: Timestamp.now() }));
+    await assertSucceeds(getDoc(doc(as('admin'), 'companies/acme/audit/a1')));
+    await assertSucceeds(getDoc(doc(as('owner'), 'companies/acme/audit/a1')));
+    await assertFails(getDoc(doc(as('manager'), 'companies/acme/audit/a1')));
+    await assertFails(getDoc(doc(as('member'), 'companies/acme/audit/a1')));
+    await assertFails(setDoc(doc(as('owner'), 'companies/acme/audit/a2'), { action: 'fake' }));
+    await assertFails(updateDoc(doc(as('owner'), 'companies/acme/audit/a1'), { action: 'edited' }));
+  });
+  it('upload reservations and usage are server-only', async () => {
+    await assertFails(setDoc(doc(as('member'), 'companies/acme/uploads/abcdefghijabcdefghij'), { uid: 'member', ch: 'general', size: 999999999 }));
+    await assertFails(setDoc(doc(as('owner'), 'companies/acme/usage/2026-12-18'), { bytes: 0 }));
+  });
+  it('signed-in devices are private, and the sign-out time cannot be changed by the client', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'users/bob'), { displayName: 'b', email: 'b@x.co', publicKey: 'k', publicKeyFp: 'f', keyBackup: { v: 1, salt: 's', iv: 'i', ct: 'c', iter: 1 }, companyIds: [], sessionsRevokedAt: Timestamp.now() }));
+    await assertSucceeds(setDoc(doc(as('bob'), 'users/bob/sessions/d1'), { label: 'Chrome on Windows', lastSeen: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('bob'), 'users/bob/sessions/d2'), { label: 'x', lastSeen: serverTimestamp(), evil: true }));
+    await assertFails(getDoc(doc(as('member'), 'users/bob/sessions/d1')));
+    await assertFails(setDoc(doc(as('member'), 'users/bob/sessions/d3'), { label: 'x', lastSeen: serverTimestamp() }));
+    await assertFails(updateDoc(doc(as('bob'), 'users/bob'), { sessionsRevokedAt: Timestamp.fromMillis(0) }));
+    await assertSucceeds(updateDoc(doc(as('bob'), 'users/bob'), { displayName: 'Bob' }));
+  });
 });

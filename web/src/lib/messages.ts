@@ -17,6 +17,8 @@ import { db, storage } from './firebase';
 import { decryptFile, encryptFile, open, seal } from './crypto';
 import type { KeyRing } from './keyring';
 import { sendCounter } from './sendLimit';
+import { api } from './api';
+import { friendlyError } from './errors';
 import type { DecryptedMessage, FileRef, MessageBody, MessageDoc } from './types';
 
 export const PAGE = 60;
@@ -279,6 +281,9 @@ async function uploadEncrypted(cid: string, chId: string, mid: string, file: Fil
   if (file.size > MAX_FILE) throw new Error('Files can be up to 25 MB.');
   const [{ blob, secret }, dims] = await Promise.all([file.arrayBuffer().then(encryptFile), imageSize(file)]);
   const path = `companies/${cid}/channels/${chId}/${mid}`;
+  await api.reserveUpload({ companyId: cid, channelId: chId, fileId: mid, size: blob.size }).catch((e) => {
+    throw new Error(friendlyError(e));
+  });
   await new Promise<void>((resolve, reject) => {
     const task = uploadBytesResumable(sref(storage, path), blob, { contentType: 'application/octet-stream' });
     task.on('state_changed', (s) => onProgress(s.bytesTransferred / Math.max(1, s.totalBytes)), reject, () => resolve());

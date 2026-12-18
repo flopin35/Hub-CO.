@@ -1,4 +1,6 @@
 import { collection, doc, onSnapshot, orderBy, query, updateDoc, where } from 'firebase/firestore';
+import { AuditLog } from './AuditLog';
+import { SignedInDevices, TwoStepLogin } from './SecurityExtras';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { ROLE_HELP, ROLE_LABEL, ROLE_RANK, assignableRoles, outranks, type Role } from '@shared/roles';
@@ -42,6 +44,7 @@ export function Settings() {
             <NavLink to={`${base}/members`}>Members</NavLink>
             {can('company.edit') && <NavLink to={`${base}/company`}>Company</NavLink>}
             {can('billing.manage') && <NavLink to={`${base}/billing`}>Plan and billing</NavLink>}
+            {can('company.edit') && <NavLink to={`${base}/log`}>Security log</NavLink>}
             <NavLink to={`${base}/account`}>Account</NavLink>
           </nav>
           <Routes>
@@ -51,6 +54,7 @@ export function Settings() {
             <Route path="members" element={<Members />} />
             <Route path="company" element={can('company.edit') ? <CompanySettings /> : <Navigate to="../profile" replace />} />
             <Route path="billing" element={can('billing.manage') ? <Billing /> : <Navigate to="../profile" replace />} />
+            <Route path="log" element={can('company.edit') ? <AuditLog /> : <Navigate to="../profile" replace />} />
             <Route path="account" element={<Account />} />
           </Routes>
         </div>
@@ -172,7 +176,8 @@ function Profile() {
 }
 
 function Security() {
-  const { identity, changePassword, user } = useSession();
+  const { identity, changePassword, user, profile } = useSession();
+  const personal = [...(profile?.displayName ?? '').split(/\s+/), (user?.email ?? '').split('@')[0]];
   const toast = useToast();
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -181,7 +186,7 @@ function Security() {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (strength(next).score < 2) return setError('Choose a stronger new password (at least 10 characters).');
+    if (strength(next, personal).score < 2) return setError('Choose a stronger new password: 10 or more characters, not a common word or your name.');
     setBusy(true);
     setError(null);
     try {
@@ -211,6 +216,8 @@ function Security() {
           <p className="hint">If a teammate wants to be sure they are talking to you, they can compare this number with the one shown in your direct messages.</p>
         </div>
       </Section>
+      <TwoStepLogin />
+      <SignedInDevices />
       <Section title="Change password" desc="Your encryption key is re-locked with the new password. Nothing is lost.">
         <form onSubmit={submit} noValidate>
           <input type="email" name="username" autoComplete="username" value={user?.email ?? ''} readOnly hidden />
@@ -223,7 +230,7 @@ function Security() {
           <Field label="Current password">{(p) => <PasswordInput {...p} autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}</Field>
           <Field label="New password">{(p) => <PasswordInput {...p} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}</Field>
           <div style={{ marginTop: 8 }}>
-            <StrengthMeter password={next} />
+            <StrengthMeter password={next} personal={personal} />
           </div>
           <div className="row">
             <button className="btn btn-primary" disabled={busy || !current || !next}>

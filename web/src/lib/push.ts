@@ -2,6 +2,7 @@ import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useEffect } from 'react';
 import { app, db, usingEmulators } from './firebase';
 import { useSession } from '../state/session';
+import { deviceId } from './sessions';
 
 const VAPID = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined;
 
@@ -9,14 +10,6 @@ export function pushSupported() {
   return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window && !!VAPID && !usingEmulators;
 }
 
-function deviceId() {
-  let id = localStorage.getItem('hubco-device-id');
-  if (!id) {
-    id = crypto.randomUUID();
-    localStorage.setItem('hubco-device-id', id);
-  }
-  return id;
-}
 
 /** Registers this device for push. Notifications never contain message text. */
 export async function enablePush(uid: string): Promise<boolean> {

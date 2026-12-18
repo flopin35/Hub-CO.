@@ -12,9 +12,14 @@ service firebase.storage {
           && request.auth.uid in firestore.get(/databases/(default)/documents/companies/$(cid)/channels/$(ch)).data.memberIds;
       }
       allow read: if inChannel();
-      allow create: if inChannel()
-        && request.resource.size < 25 * 1024 * 1024
-        && request.resource.contentType == 'application/octet-stream';
+      // Uploads must match a reservation made by the reserveUpload function, which
+      // checks membership, the plan and daily limits.
+      allow create: if request.auth != null
+        && request.resource.contentType == 'application/octet-stream'
+        && firestore.exists(/databases/(default)/documents/companies/$(cid)/uploads/$(file))
+        && firestore.get(/databases/(default)/documents/companies/$(cid)/uploads/$(file)).data.uid == request.auth.uid
+        && firestore.get(/databases/(default)/documents/companies/$(cid)/uploads/$(file)).data.ch == ch
+        && request.resource.size <= firestore.get(/databases/(default)/documents/companies/$(cid)/uploads/$(file)).data.size;
       allow update, delete: if false;
     }
     match /{all=**} {

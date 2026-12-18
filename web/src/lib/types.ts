@@ -10,6 +10,8 @@ export interface UserDoc {
   keyBackup: KeyBackup;
   companyIds: string[];
   createdAt?: unknown;
+  /** Set when the person signs out all other devices. */
+  sessionsRevokedAt?: { toMillis(): number };
 }
 
 export interface Company {

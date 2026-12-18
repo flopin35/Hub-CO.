@@ -89,6 +89,21 @@ Run the tests with `npm --prefix tests test` (emulators must be running for the 
 7. **Domain.** Connect your domain in Firebase Hosting and add it to Authentication >
    Settings > Authorized domains.
 
+## Security switches (Firebase console)
+
+Two optional protections need a click in the Firebase console.
+
+**Two-step login (authenticator apps).**
+1. Authentication, Settings: upgrade to "Firebase Authentication with Identity Platform" (free up to 50,000 monthly users).
+2. Turn on TOTP: `gcloud identity-platform` is not needed, run this once from a signed-in terminal:
+   `curl -X PATCH "https://identitytoolkit.googleapis.com/admin/v2/projects/PROJECT_ID/config?updateMask=mfa" -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "Content-Type: application/json" -H "X-Goog-User-Project: PROJECT_ID" -d '{"mfa":{"providerConfigs":[{"state":"ENABLED","totpProviderConfig":{"adjacentIntervals":1}}]}}'`
+3. Optional: Authentication, Settings, Password policy: require 10 characters.
+
+**App Check (only the real site can use the backend).**
+1. App Check, Apps, the web app: register with reCAPTCHA Enterprise and copy the site key. Add `hub-co-blond.vercel.app` (and any custom domain) to the key.
+2. Set `VITE_RECAPTCHA_SITE_KEY` in Vercel and redeploy the site.
+3. After a day of normal traffic, check App Check's metrics show verified requests, then: set `ENFORCE_APP_CHECK=true` in `functions/.env.PROJECT_ID` and redeploy functions, and click Enforce for Cloud Firestore and Cloud Storage in App Check, APIs.
+
 ## Download page
 
 `/download` shows install steps for Windows, Mac, Android and iPhone, and an Install button

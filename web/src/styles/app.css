@@ -2488,3 +2488,83 @@ svg {
 .side-item.muted.unread {
   font-weight: 500;
 }
+
+/* Security log */
+.audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.audit-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.audit-list .what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-list time {
+  flex: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .audit-list li {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+.code-input {
+  font-size: 22px;
+  letter-spacing: 0.35em;
+  font-variant-numeric: tabular-nums;
+  max-width: 220px;
+}
+
+/* Signed-in devices and two-step setup */
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.device-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.device-list svg {
+  flex: none;
+  color: var(--ink-2);
+}
+.device-list .what {
+  display: grid;
+  gap: 2px;
+}
+.totp-setup {
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+}
+.totp-setup img {
+  border-radius: 8px;
+  background: #fff;
+  padding: 6px;
+}
+.totp-key {
+  display: block;
+  margin-top: 6px;
+  font-size: 15px;
+  letter-spacing: 0.05em;
+  user-select: all;
+  overflow-wrap: anywhere;
+}

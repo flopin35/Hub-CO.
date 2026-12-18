@@ -1,4 +1,5 @@
 import { sendPasswordResetEmail } from 'firebase/auth';
+import { CodeCancelled } from '../lib/mfa';
 import { useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AuthLayout } from '../components/AuthLayout';
@@ -19,6 +20,11 @@ export function SignIn() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice] = useState(() => {
+    const r = sessionStorage.getItem('hubco-signout-reason');
+    sessionStorage.removeItem('hubco-signout-reason');
+    return r === 'elsewhere' ? 'You were signed out because someone chose “Sign out all other devices” on your account. If that wasn’t you, change your password after signing in.' : null;
+  });
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -27,7 +33,7 @@ export function SignIn() {
     try {
       await signIn(email.trim(), password);
     } catch (err) {
-      setError(friendlyError(err));
+      if (!(err instanceof CodeCancelled)) setError(friendlyError(err));
       setBusy(false);
     }
   }
@@ -37,6 +43,11 @@ export function SignIn() {
       <h1>Welcome back</h1>
       <p className="sub">Sign in to your company’s private chat.</p>
       <form onSubmit={submit} noValidate>
+        {notice && !error && (
+          <div className="alert alert-warn" role="status" style={{ marginBottom: 16 }}>
+            {notice}
+          </div>
+        )}
         {error && (
           <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
             {error}
@@ -79,7 +90,8 @@ export function SignUp() {
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
-  const pwOk = strength(password).score >= 2;
+  const personal = [...name.trim().split(/\s+/), email.split('@')[0]];
+  const pwOk = strength(password, personal).score >= 2;
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   async function submit(e: FormEvent) {
@@ -115,12 +127,12 @@ export function SignUp() {
         <Field
           label="Password"
           hint="At least 10 characters. This password also protects your encryption key, so keep it safe."
-          error={touched && !pwOk ? 'Use at least 10 characters, mixing letters, numbers or symbols.' : null}
+          error={touched && !pwOk ? 'Use 10 or more characters that are not a common password or your name. A few unrelated words work well.' : null}
         >
           {(p) => <PasswordInput {...p} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
         </Field>
         <div style={{ marginTop: 8 }}>
-          <StrengthMeter password={password} />
+          <StrengthMeter password={password} personal={personal} />
         </div>
         <label style={{ display: 'flex', gap: 10, marginTop: 18, fontSize: 14, color: 'var(--ink-2)', alignItems: 'flex-start' }}>
           <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} style={{ marginTop: 3, accentColor: 'var(--green)', width: 16, height: 16 }} />
