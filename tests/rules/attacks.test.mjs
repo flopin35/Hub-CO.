@@ -133,4 +133,11 @@ describe('junk and privacy', () => {
     await assertFails(setDoc(doc(as('member'), 'companies/acme/channels/n1'), ch));
     await assertSucceeds(setDoc(doc(as('member'), 'companies/acme/channels/n2'), { ...ch, keyCommits: { 1: H } }));
   });
+  it('mutes are private and hold only a timestamp', async () => {
+    await assertSucceeds(setDoc(doc(as('member'), 'companies/acme/members/member/mutes/general'), { at: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('member'), 'companies/acme/members/member/mutes/team'), { at: serverTimestamp(), x: 1 }));
+    await assertFails(setDoc(doc(as('member'), 'companies/acme/members/bob/mutes/general'), { at: serverTimestamp() }));
+    await assertFails(getDoc(doc(as('bob'), 'companies/acme/members/member/mutes/general')));
+    await assertSucceeds(deleteDoc(doc(as('member'), 'companies/acme/members/member/mutes/general')));
+  });
 });

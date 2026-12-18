@@ -59,9 +59,9 @@ describe('end-to-end encryption', () => {
 describe('pricing', () => {
   it('charges the agreed prices plus 20% VAT', () => {
     const totals = PLANS.map((p) => priceBreakdown(p, 0.2));
-    expect(PLANS.map((p) => p.priceUsd)).toEqual([24, 150, 300]);
-    expect(totals.map((t) => t.total)).toEqual([2880, 18000, 36000]);
-    expect(totals.map((t) => t.vat)).toEqual([480, 3000, 6000]);
+    expect(PLANS.map((p) => p.priceUsd)).toEqual([15, 78, 144]);
+    expect(totals.map((t) => t.total)).toEqual([1800, 9360, 17280]);
+    expect(totals.map((t) => t.vat)).toEqual([300, 1560, 2880]);
   });
   it('grants access during trial and paid periods only', () => {
     const now = Date.now();

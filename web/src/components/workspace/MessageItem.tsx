@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { ROLE_LABEL } from '@shared/roles';
-import { fetchFile } from '../../lib/messages';
+import { fetchFile, groupReactions } from '../../lib/messages';
 import { fileBadge, fmtFull, fmtSize, fmtTime, isEmojiOnly, plainText, renderText } from '../../lib/format';
 import { isTouch } from '../../lib/hooks';
 import { useSession } from '../../state/session';
@@ -190,7 +190,7 @@ export const MessageItem = memo(function MessageItem({
   };
   const touchEnd = () => press.current && clearTimeout(press.current);
 
-  const reactions = Object.entries(m.reactions ?? {}).filter(([, users]) => users?.length);
+  const reactions = groupReactions(m.reactions);
 
   return (
     <div
@@ -239,7 +239,7 @@ export const MessageItem = memo(function MessageItem({
         )}
         {reactions.length > 0 && (
           <div className="reactions">
-            {reactions.map(([emoji, users]) => {
+            {reactions.map(({ emoji, uids: users }) => {
               const minePick = users.includes(uid);
               const names = users.map((u) => (u === uid ? 'You' : (ws.members.get(u)?.displayName ?? 'Someone'))).join(', ');
               return (

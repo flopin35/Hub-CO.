@@ -182,6 +182,21 @@ export async function wrapChannelKey(
   return { iv: toB64(iv), ct: toB64(ct), fromUid: me.uid, fromPub: me.keys.publicJwk };
 }
 
+/**
+ * A public fingerprint of a channel key, stored on the channel when the key is
+ * made. Devices check every key they receive against it, so a copy planted by
+ * someone else (or by the server) is rejected instead of used.
+ */
+export async function keyCommitment(channelKey: CryptoKey, companyId: string, channelId: string, version: number): Promise<string> {
+  const raw = new Uint8Array(await subtle.exportKey('raw', channelKey));
+  const label = enc.encode(`hubco-key-v1|${companyId}|${channelId}|${version}|`);
+  const buf = new Uint8Array(label.length + raw.length);
+  buf.set(label);
+  buf.set(raw, label.length);
+  const h = new Uint8Array(await subtle.digest('SHA-256', buf));
+  return Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function unwrapChannelKey(wrapped: WrappedKey, me: IdentityKeys, context: string): Promise<CryptoKey> {
   const k = await pairwiseKey(me.privateKey, wrapped.fromPub, context);
   const raw = await subtle.decrypt(

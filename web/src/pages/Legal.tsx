@@ -125,7 +125,7 @@ function Terms() {
       <ul>
         <li>Every new company gets a {TRIAL_DAYS}-day free trial. No payment details are needed for the trial.</li>
         <li>
-          Plans cost US$24 per month, US$150 per 6 months, or US$300 per year, per company, plus {VAT_LABEL} at the rate in force. Payments are charged in Ghana cedis through Paystack, converted at the
+          Plans cost US$15 per month, US$78 per 6 months, or US$144 per year, per company, plus {VAT_LABEL} at the rate in force. Payments are charged in Ghana cedis through Paystack, converted at the
           exchange rate on the day you subscribe; the exact cedi amount is shown before you pay, and renewals charge that same cedi amount.
         </li>
         <li>Plans renew automatically until the owner turns renewal off. Access continues until the end of the period already paid for.</li>

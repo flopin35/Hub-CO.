@@ -74,7 +74,7 @@ export function ChannelPanel({ channel: ch, onClose }: { channel: Channel; onClo
                 {other.title ? `${other.title} · ` : ''}
                 {ROLE_LABEL[other.role]} · {fmtAgo(other.lastActive)}
               </div>
-              <div className="hint">{other.email}</div>
+              {other.email && <div className="hint">{other.email}</div>}
             </div>
           </div>
         )}
@@ -93,6 +93,25 @@ export function ChannelPanel({ channel: ch, onClose }: { channel: Channel; onClo
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {ch.memberIds.includes(uid) && (
+          <div className="panel-section">
+            <h3>Notifications</h3>
+            <label className="switch-row">
+              <span>
+                <span style={{ display: 'block' }}>Mute this conversation</span>
+                <span className="hint">No phone or desktop alerts. New messages still show in the sidebar.</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={ws.muted.has(ch.id)}
+                onChange={() => run(() => ws.toggleMute(ch.id), ws.muted.has(ch.id) ? 'Notifications on' : 'Muted')}
+                disabled={busy}
+              />
+            </label>
           </div>
         )}
 
@@ -300,7 +319,7 @@ function AddPeopleDialog({ channel, onClose }: { channel: Channel; onClose: () =
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const people = [...ws.members.values()]
-    .filter((m) => !channel.memberIds.includes(m.uid) && (!q || m.displayName.toLowerCase().includes(q.toLowerCase())))
+    .filter((m) => !channel.memberIds.includes(m.uid) && !(channel.kind === 'public' && m.role === 'guest') && (!q || m.displayName.toLowerCase().includes(q.toLowerCase())))
     .sort((a, b) => a.displayName.localeCompare(b.displayName));
 
   async function add() {

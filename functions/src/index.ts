@@ -4,7 +4,7 @@ import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import { getStorage } from 'firebase-admin/storage';
 import { setGlobalOptions } from 'firebase-functions/v2';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import { onDocumentCreated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { HttpsError, onCall, onRequest, type CallableRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret, defineString } from 'firebase-functions/params';
@@ -64,26 +64,34 @@ export const createCompany = onCall(async (req) => {
   if (!user.exists || !user.get('publicKey')) throw new HttpsError('failed-precondition', 'Finish setting up your account first.');
   if ((user.get('companyIds') ?? []).length >= 10) throw new HttpsError('resource-exhausted', 'You can belong to at most 10 companies.');
 
+  const authUser = await getAuth().getUser(uid);
+  const email = (authUser.email ?? '').toLowerCase();
+  // One free trial per person: by account and by email address, so deleting the
+  // account or making more companies does not reset it.
+  const claims = [db.doc(`trialClaims/u_${uid}`), ...(email ? [db.doc(`trialClaims/e_${sha256(email)}`)] : [])];
+  const claimed = (await db.getAll(...claims)).some((c) => c.exists);
+
   const company = db.collection('companies').doc();
   const general = company.collection('channels').doc('general');
   const now = Date.now();
   const batch = db.batch();
+  for (const c of claims) batch.set(c, { at: FieldValue.serverTimestamp() }, { merge: true });
   batch.set(company, {
     name,
     ownerId: uid,
     createdAt: FieldValue.serverTimestamp(),
     plan: {
-      status: 'trialing',
+      status: claimed ? 'expired' : 'trialing',
       planId: null,
-      trialEndsAt: Timestamp.fromMillis(now + TRIAL_DAYS * DAY),
+      trialEndsAt: Timestamp.fromMillis(claimed ? now : now + TRIAL_DAYS * DAY),
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false,
     },
   });
+  batch.set(company.collection('memberEmails').doc(uid), { email });
   batch.set(company.collection('members').doc(uid), {
     role: 'owner',
     displayName: user.get('displayName') ?? '',
-    email: user.get('email') ?? '',
     publicKey: user.get('publicKey'),
     publicKeyFp: user.get('publicKeyFp'),
     joinedAt: FieldValue.serverTimestamp(),
@@ -102,7 +110,7 @@ export const createCompany = onCall(async (req) => {
   });
   batch.update(user.ref, { companyIds: FieldValue.arrayUnion(company.id) });
   await batch.commit();
-  return { companyId: company.id };
+  return { companyId: company.id, trial: !claimed };
 });
 
 export const renameCompany = onCall(async (req) => {
@@ -192,12 +200,17 @@ export const acceptInvite = onCall(async (req) => {
     if (email && authUser.email?.toLowerCase() !== email) {
       throw new HttpsError('permission-denied', `This invite is for ${email}. Sign in with that address to accept it.`);
     }
+    // Anyone can sign up with someone else's address, so an invite locked to an
+    // email only works once that address is confirmed.
+    if (email && !authUser.emailVerified) {
+      throw new HttpsError('failed-precondition', `Confirm your email address first. We sent a link to ${email}.`);
+    }
     if (invite.get('uses') >= invite.get('maxUses')) throw new HttpsError('failed-precondition', 'This invite has already been used.');
     const role = invite.get('role') as Role;
+    tx.set(db.doc(`companies/${cid}/memberEmails/${uid}`), { email: (authUser.email ?? '').toLowerCase() });
     tx.set(memberRef, {
       role,
       displayName: user.get('displayName') ?? '',
-      email: user.get('email') ?? '',
       publicKey: user.get('publicKey'),
       publicKeyFp: user.get('publicKeyFp'),
       joinedAt: FieldValue.serverTimestamp(),
@@ -227,8 +240,11 @@ export const changeRole = onCall(async (req) => {
   if (role === 'owner') {
     // Ownership transfer.
     if (mine !== 'owner') throw new HttpsError('permission-denied', 'Only the owner can hand over ownership.');
+    if (target === uid) throw new HttpsError('invalid-argument', 'You already own this company.');
+    if (theirs === 'guest') throw new HttpsError('failed-precondition', 'Make this person a member first, then hand over ownership.');
     const batch = db.batch();
     batch.update(db.doc(`companies/${cid}/members/${target}`), { role: 'owner' });
+    // Billing stays with the company; the new owner manages it from now on.
     batch.update(db.doc(`companies/${cid}/members/${uid}`), { role: 'admin' });
     batch.update(db.doc(`companies/${cid}`), { ownerId: target });
     await batch.commit();
@@ -262,6 +278,8 @@ async function removeFromCompany(cid: string, target: string) {
     writer.delete(ch.ref.collection('keys').doc(target));
   }
   writer.delete(db.doc(`companies/${cid}/members/${target}`));
+  writer.delete(db.doc(`companies/${cid}/memberEmails/${target}`));
+  writer.delete(db.doc(`companies/${cid}/members/${target}/limits/send`));
   writer.update(db.doc(`users/${target}`), { companyIds: FieldValue.arrayRemove(cid) });
   await writer.close();
   const reads = await db.collection(`companies/${cid}/members/${target}/reads`).listDocuments();
@@ -339,6 +357,8 @@ async function purgeCompany(cid: string) {
   await Promise.all(members.map((m) => db.doc(`users/${m.id}`).update({ companyIds: FieldValue.arrayRemove(cid) }).catch(() => undefined)));
   const customer = company.get('billing.customerCode');
   if (customer) await db.doc(`billingCustomers/${customer}`).delete().catch(() => undefined);
+  const checkouts = await db.collection('checkouts').where('companyId', '==', cid).get();
+  await Promise.all(checkouts.docs.map((d) => d.ref.delete()));
   await db.recursiveDelete(ref);
   await getStorage().bucket().deleteFiles({ prefix: `companies/${cid}/` }).catch(() => undefined);
 }
@@ -503,28 +523,71 @@ export const startCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
     callback_url: `${APP_URL.value()}/app/billing/return`,
     metadata: { companyId: cid, planId, uid, usdTotal, rate: fx.rate },
   });
+  // The charge is only honoured if it matches this record (see activateFromCharge).
+  await db.doc(`checkouts/${data.reference}`).set({
+    companyId: cid,
+    planId,
+    amount: total,
+    currency: fx.currency,
+    usdTotal,
+    uid,
+    createdAt: FieldValue.serverTimestamp(),
+  });
   return { url: data.authorization_url as string, reference: data.reference as string };
 });
 
+/** Which plan a Paystack plan code belongs to, and its amount, from the plans we created. */
+async function knownPlan(code: string | undefined): Promise<{ planId: PlanId; currency: string; amount: number } | null> {
+  if (!code) return null;
+  const cfg = (await db.doc('config/paystackPlans').get()).data() ?? {};
+  const key = Object.entries(cfg).find(([, v]) => v === code)?.[0];
+  if (!key) return null;
+  const [planId, currency, amount] = key.split('_');
+  if (!planById(planId as PlanId)) return null;
+  return { planId: planId as PlanId, currency, amount: Number(amount) };
+}
+
+/**
+ * Turns a successful Paystack charge into paid time. Everything in a charge's
+ * metadata can be set by whoever makes the charge (the public key is in the
+ * page), so the amount and currency are checked against what we asked for:
+ * either the checkout we started, or one of our own subscription plans.
+ */
 async function activateFromCharge(charge: any) {
-  const cid: string | undefined = charge?.metadata?.companyId;
+  if (charge?.status && charge.status !== 'success') return;
+  const reference = String(charge?.reference ?? '');
+  if (!reference) return;
   const customerCode: string | undefined = charge?.customer?.customer_code;
-  let companyId = cid;
-  if (!companyId && customerCode) companyId = (await db.doc(`billingCustomers/${customerCode}`).get()).get('companyId');
-  if (!companyId) return;
+  const planCodeUsed: string | undefined = typeof charge.plan === 'object' ? charge.plan?.plan_code : charge.plan;
+
+  let companyId: string | undefined;
+  let planId: PlanId | undefined;
+  const checkout = await db.doc(`checkouts/${reference}`).get();
+  if (checkout.exists) {
+    if (charge.currency !== checkout.get('currency') || Number(charge.amount) < checkout.get('amount')) {
+      console.error('charge does not match its checkout', reference, charge.amount, charge.currency);
+      return;
+    }
+    companyId = checkout.get('companyId');
+    planId = checkout.get('planId');
+  } else {
+    // Renewals: Paystack charges the saved card on one of our plans.
+    const known = await knownPlan(planCodeUsed);
+    if (!known || known.currency !== charge.currency || Number(charge.amount) < known.amount) {
+      console.warn('ignored a charge that is not for a Hub CO plan', reference);
+      return;
+    }
+    planId = known.planId;
+    if (customerCode) companyId = (await db.doc(`billingCustomers/${customerCode}`).get()).get('companyId');
+    companyId = companyId ?? charge?.metadata?.companyId;
+  }
+  if (!companyId || typeof companyId !== 'string') return;
   const ref = db.doc(`companies/${companyId}`);
   const snap = await ref.get();
   if (!snap.exists) return;
-  // Paystack sends the plan as an object on charges made for a subscription.
-  const planCodeUsed: string | undefined = typeof charge.plan === 'object' ? charge.plan?.plan_code : charge.plan;
-  let planId: PlanId | undefined = charge?.metadata?.planId;
-  if (!planId && planCodeUsed) {
-    const cfg = (await db.doc('config/paystackPlans').get()).data() ?? {};
-    const hit = Object.entries(cfg).find(([, v]) => v === planCodeUsed)?.[0];
-    planId = hit?.split('_')[0] as PlanId | undefined;
-  }
-  planId = planId ?? (snap.get('plan.planId') as PlanId | undefined) ?? 'monthly';
-  const plan = planById(planId) ?? PLANS[0];
+  const plan = planById(planId!) ?? PLANS[0];
+  planId = plan.id;
+  const pending = customerCode ? await db.doc(`pendingSubscriptions/${customerCode}`).get() : null;
 
   const paidAt = Date.parse(charge.paid_at ?? charge.paidAt ?? '') || Date.now();
   const prevEnd = (snap.get('plan.currentPeriodEnd') as Timestamp | null)?.toMillis() ?? 0;
@@ -532,11 +595,11 @@ async function activateFromCharge(charge: any) {
   const end = new Date(start);
   end.setMonth(end.getMonth() + plan.months);
 
-  const processed = ref.collection('payments').doc(String(charge.reference));
+  const processed = ref.collection('payments').doc(reference);
   await db.runTransaction(async (tx) => {
     if ((await tx.get(processed)).exists) return; // webhook and redirect both report the same charge
     tx.set(processed, {
-      reference: charge.reference,
+      reference,
       amount: charge.amount,
       currency: charge.currency,
       usdTotal: charge?.metadata?.usdTotal ?? null,
@@ -550,8 +613,10 @@ async function activateFromCharge(charge: any) {
       'plan.currentPeriodEnd': Timestamp.fromDate(end),
       'plan.cancelAtPeriodEnd': false,
       ...(customerCode ? { 'billing.customerCode': customerCode } : {}),
+      ...(pending?.exists ? { 'billing.subscriptionCode': pending.get('subscriptionCode'), 'billing.emailToken': pending.get('emailToken') } : {}),
     });
     if (customerCode) tx.set(db.doc(`billingCustomers/${customerCode}`), { companyId });
+    if (pending?.exists) tx.delete(pending.ref);
   });
 }
 
@@ -560,7 +625,8 @@ export const verifyCheckout = onCall({ secrets: [PAYSTACK_SECRET] }, async (req)
   const uid = requireAuth(req);
   const reference = str(req.data?.reference, 'reference');
   const tx = await paystack('GET', `/transaction/verify/${encodeURIComponent(reference)}`);
-  const cid = tx?.metadata?.companyId;
+  const checkout = await db.doc(`checkouts/${reference}`).get();
+  const cid = checkout.get('companyId') as string | undefined;
   if (!cid || !(await memberRole(cid, uid))) throw new HttpsError('permission-denied', 'This payment is not for your company.');
   if (tx.status !== 'success') return { status: tx.status as string, companyId: cid };
   await activateFromCharge(tx);
@@ -590,6 +656,14 @@ export const billingPortal = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) 
   return { url: link.link as string };
 });
 
+async function companyForCustomer(customer: string | undefined): Promise<FirebaseFirestore.DocumentReference | null> {
+  if (!customer) return null;
+  const cid = (await db.doc(`billingCustomers/${customer}`).get()).get('companyId');
+  if (!cid) return null;
+  const ref = db.doc(`companies/${cid}`);
+  return (await ref.get()).exists ? ref : null;
+}
+
 export const paystackWebhook = onRequest({ secrets: [PAYSTACK_SECRET] }, async (req, res) => {
   const signature = req.get('x-paystack-signature') ?? '';
   const expected = crypto.createHmac('sha512', PAYSTACK_SECRET.value()).update(req.rawBody).digest('hex');
@@ -606,26 +680,22 @@ export const paystackWebhook = onRequest({ secrets: [PAYSTACK_SECRET] }, async (
         break;
       case 'subscription.create': {
         const customer = data?.customer?.customer_code;
-        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
-        if (cid) {
-          await db.doc(`companies/${cid}`).update({
-            'billing.subscriptionCode': data.subscription_code,
-            'billing.emailToken': data.email_token,
-          });
-        }
+        const ref = await companyForCustomer(customer);
+        const fields = { subscriptionCode: data?.subscription_code ?? null, emailToken: data?.email_token ?? null };
+        if (ref) await ref.update({ 'billing.subscriptionCode': fields.subscriptionCode, 'billing.emailToken': fields.emailToken });
+        // This can arrive before charge.success links the customer to a company.
+        else if (customer) await db.doc(`pendingSubscriptions/${customer}`).set({ ...fields, at: FieldValue.serverTimestamp() });
         break;
       }
       case 'subscription.not_renew':
       case 'subscription.disable': {
-        const customer = data?.customer?.customer_code;
-        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
-        if (cid) await db.doc(`companies/${cid}`).update({ 'plan.cancelAtPeriodEnd': true });
+        const ref = await companyForCustomer(data?.customer?.customer_code);
+        if (ref) await ref.update({ 'plan.cancelAtPeriodEnd': true });
         break;
       }
       case 'invoice.payment_failed': {
-        const customer = data?.customer?.customer_code;
-        const cid = customer ? (await db.doc(`billingCustomers/${customer}`).get()).get('companyId') : undefined;
-        if (cid) await db.doc(`companies/${cid}`).update({ 'plan.status': 'past_due' });
+        const ref = await companyForCustomer(data?.customer?.customer_code);
+        if (ref) await ref.update({ 'plan.status': 'past_due' });
         break;
       }
     }
@@ -651,6 +721,24 @@ export const sweepPlans = onSchedule('every 6 hours', async () => {
   await writer.close();
 });
 
+/**
+ * Older member profiles kept the email address where every teammate could read
+ * it. Moves it to memberEmails (managers and up only) the next time the
+ * profile is written, which happens whenever that person opens the app.
+ */
+export const moveMemberEmail = onDocumentWritten('companies/{cid}/members/{uid}', async (event) => {
+  const after = event.data?.after;
+  if (!after?.exists || after.get('email') === undefined) return;
+  const { cid, uid } = event.params;
+  // Use the sign-in address, not the copy from the profile, which the person could edit.
+  const authEmail = await getAuth().getUser(uid).then((u) => u.email ?? '').catch(() => '');
+  const email = authEmail.toLowerCase();
+  const batch = db.batch();
+  batch.set(db.doc(`companies/${cid}/memberEmails/${uid}`), { email }, { merge: true });
+  batch.update(after.ref, { email: FieldValue.delete() });
+  await batch.commit();
+});
+
 // ---------- notifications ----------
 
 /**
@@ -662,10 +750,13 @@ export const notifyOnMessage = onDocumentCreated('companies/{cid}/channels/{chId
   const msg = event.data?.data();
   if (!msg) return;
   const ch = await db.doc(`companies/${cid}/channels/${chId}`).get();
-  const recipients: string[] = (ch.get('memberIds') ?? []).filter((u: string) => u !== msg.senderId);
+  const all: string[] = (ch.get('memberIds') ?? []).filter((u: string) => u !== msg.senderId).slice(0, 200);
+  if (!all.length) return;
+  const mutes = await db.getAll(...all.map((u) => db.doc(`companies/${cid}/members/${u}/mutes/${chId}`)));
+  const recipients = all.filter((_, i) => !mutes[i].exists);
   if (!recipients.length) return;
   const [sender, company] = await Promise.all([db.doc(`companies/${cid}/members/${msg.senderId}`).get(), db.doc(`companies/${cid}`).get()]);
-  const tokenDocs = await Promise.all(recipients.slice(0, 200).map((u) => db.collection(`users/${u}/devices`).get()));
+  const tokenDocs = await Promise.all(recipients.map((u) => db.collection(`users/${u}/devices`).get()));
   const tokens: { token: string; ref: FirebaseFirestore.DocumentReference }[] = [];
   tokenDocs.forEach((q) => q.docs.forEach((d) => d.get('token') && d.get('enabled') !== false && tokens.push({ token: d.get('token'), ref: d.ref })));
   if (!tokens.length) return;

@@ -38,7 +38,7 @@ automatically when a teammate is online).
 
 ### Plans
 
-$24 / month, $150 / 6 months, $300 / year, plus VAT. 7 day free trial, 3 day grace period
+$15 / month, $78 / 6 months, $144 / year, plus VAT. 7 day free trial, 3 day grace period
 after a failed payment. VAT defaults to Ghana's combined 20% (VAT 15%, NHIL 2.5%, GETFund 2.5%)
 and is set with `VAT_RATE` (server) and `VITE_VAT_RATE` (web).
 

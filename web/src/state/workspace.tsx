@@ -2,6 +2,7 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -15,11 +16,11 @@ import {
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { can, type Role } from '@shared/roles';
+import { ROLE_RANK, can, type Role } from '@shared/roles';
 import { hasAccess, type CompanyPlan } from '@shared/billing';
 import { db } from '../lib/firebase';
 import { KeyRing } from '../lib/keyring';
-import { newChannelKey, wrapChannelKey, wrapContext } from '../lib/crypto';
+import { keyCommitment, newChannelKey, wrapChannelKey, wrapContext } from '../lib/crypto';
 import type { Channel, ChannelKind, Company, Member } from '../lib/types';
 import { useSession } from './session';
 
@@ -81,6 +82,9 @@ interface Workspace {
   leaveChannel(id: string): Promise<void>;
   addToChannel(id: string, uids: string[]): Promise<void>;
   markRead(id: string): void;
+  muted: Set<string>;
+  toggleMute(id: string): Promise<void>;
+  markAllRead(): void;
 }
 
 const Ctx = createContext<Workspace | null>(null);
@@ -98,12 +102,14 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
   const uid = user!.uid;
   const [company, setCompany] = useState<Company | null>(null);
   const [missing, setMissing] = useState(false);
-  const [members, setMembers] = useState<Map<string, Member>>(new Map());
+  const [rawMembers, setMembers] = useState<Map<string, Member>>(new Map());
+  const [emails, setEmails] = useState<Map<string, string>>(new Map());
   const [membersReady, setMembersReady] = useState(false);
   const [publicChannels, setPublicChannels] = useState<Channel[]>([]);
   const [myChannels, setMyChannels] = useState<Channel[]>([]);
   const [channelsReady, setChannelsReady] = useState(false);
   const [reads, setReads] = useState<Map<string, number>>(new Map());
+  const [muted, setMuted] = useState<Set<string>>(new Set());
   const [now, setNow] = useState(() => Date.now());
 
   const [keyring, setKeyring] = useState<KeyRing | null>(null);
@@ -145,7 +151,7 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
           m.set(d.id, {
             uid: d.id,
             role: x.role,
-            displayName: x.displayName || x.email || 'Member',
+            displayName: x.displayName || 'Member',
             email: x.email ?? '',
             title: x.title,
             publicKey: x.publicKey,
@@ -160,6 +166,39 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
       () => setMissing(true),
     );
   }, [companyId]);
+
+  const myRole = rawMembers.get(uid)?.role ?? null;
+  const seesEmails = !!myRole && ROLE_RANK[myRole] >= ROLE_RANK.manager;
+
+  // Email addresses live apart from profiles; managers and up can read them all.
+  useEffect(() => {
+    setEmails(new Map());
+    if (!myRole) return;
+    const put = (id: string, e: unknown) => typeof e === 'string' && e;
+    if (seesEmails) {
+      return onSnapshot(
+        collection(db, 'companies', companyId, 'memberEmails'),
+        (snap) => {
+          const m = new Map<string, string>();
+          snap.forEach((d) => put(d.id, d.get('email')) && m.set(d.id, d.get('email')));
+          setEmails(m);
+        },
+        () => undefined,
+      );
+    }
+    return onSnapshot(
+      doc(db, 'companies', companyId, 'memberEmails', uid),
+      (d) => setEmails(new Map(put(uid, d.get('email')) ? [[uid, d.get('email') as string]] : [])),
+      () => undefined,
+    );
+  }, [companyId, uid, myRole, seesEmails]);
+
+  const members = useMemo(() => {
+    if (!emails.size) return rawMembers;
+    const m = new Map<string, Member>();
+    for (const [id, x] of rawMembers) m.set(id, emails.has(id) ? { ...x, email: emails.get(id)! } : x);
+    return m;
+  }, [rawMembers, emails]);
 
   const me = members.get(uid) ?? null;
   const role = me?.role ?? null;
@@ -277,6 +316,7 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
         createdAt: serverTimestamp(),
         keyVersion: 1,
         rekeyNeeded: false,
+        keyCommits: { '1': await keyCommitment(key, companyId, ref.id, 1) },
       });
       for (const w of wraps) batch.set(doc(ref, 'keys', w.uid), { recipientFp: w.fp, versions: { '1': w.wrapped } });
       keyring?.remember(ref.id, 1, key);
@@ -297,7 +337,7 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
       const key = await newChannelKey();
       const wraps = await wrapFor(id, key, ids);
       const batch = writeBatch(db);
-      batch.set(ref, { kind: 'dm', name: 'dm', memberIds: ids, createdBy: uid, createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false });
+      batch.set(ref, { kind: 'dm', name: 'dm', memberIds: ids, createdBy: uid, createdAt: serverTimestamp(), keyVersion: 1, rekeyNeeded: false, keyCommits: { '1': await keyCommitment(key, companyId, id, 1) } });
       for (const w of wraps) batch.set(doc(ref, 'keys', w.uid), { recipientFp: w.fp, versions: { '1': w.wrapped } });
       keyring?.remember(id, 1, key);
       await batch.commit();
@@ -326,7 +366,10 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
 
   const addToChannel = useCallback(
     async (id: string, uids: string[]) => {
-      await updateDoc(doc(db, 'companies', companyId, 'channels', id), { memberIds: arrayUnion(...uids) });
+      // The rules accept up to five new people per change.
+      for (let i = 0; i < uids.length; i += 5) {
+        await updateDoc(doc(db, 'companies', companyId, 'channels', id), { memberIds: arrayUnion(...uids.slice(i, i + 5)) });
+      }
     },
     [companyId],
   );
@@ -347,6 +390,29 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
     },
     [companyId, uid],
   );
+
+  useEffect(
+    () =>
+      onSnapshot(
+        collection(db, 'companies', companyId, 'members', uid, 'mutes'),
+        (snap) => setMuted(new Set(snap.docs.map((d) => d.id))),
+        () => undefined,
+      ),
+    [companyId, uid],
+  );
+
+  const toggleMute = useCallback(
+    async (id: string) => {
+      const ref = doc(db, 'companies', companyId, 'members', uid, 'mutes', id);
+      if (muted.has(id)) await deleteDoc(ref);
+      else await setDoc(ref, { at: serverTimestamp() });
+    },
+    [companyId, uid, muted],
+  );
+
+  const markAllRead = useCallback(() => {
+    for (const c of myChannels) if (c.lastMessageAt && c.lastMessageAt > (reads.get(c.id) ?? 0) + 1000) markRead(c.id);
+  }, [myChannels, reads, markRead]);
 
   const value = useMemo<Workspace>(
     () => ({
@@ -369,9 +435,12 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
       joinChannel,
       leaveChannel,
       addToChannel,
+      muted,
+      toggleMute,
+      markAllRead,
       markRead,
     }),
-    [companyId, company, members, me, role, channels, membersReady, channelsReady, missing, keyring, keyVersion, reads, now, isOnline, channelLabel, createChannel, openDm, joinChannel, leaveChannel, addToChannel, markRead],
+    [companyId, company, members, me, role, channels, membersReady, channelsReady, missing, keyring, keyVersion, reads, now, isOnline, channelLabel, createChannel, openDm, joinChannel, leaveChannel, addToChannel, markRead, muted, toggleMute, markAllRead],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

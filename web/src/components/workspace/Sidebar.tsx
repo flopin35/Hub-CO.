@@ -144,9 +144,9 @@ export function Sidebar() {
       {!active && (
         <div className="plan-strip warn" role="status">
           <span>
-            <strong>{plan.status === 'trialing' || plan.status === 'expired' ? 'Your plan has ended.' : 'Payment needed.'}</strong> Messages are read-only.
+            <strong>{!plan.planId ? 'Free trial over.' : plan.status === 'trialing' || plan.status === 'expired' ? 'Your plan has ended.' : 'Payment needed.'}</strong> Messages are read-only.
           </span>
-          {can('billing.manage') && !isPlayBuild() ? <Link to={`/app/${ws.companyId}/settings/billing`}>Renew now</Link> : <span>Ask the company owner to renew.</span>}
+          {can('billing.manage') && !isPlayBuild() ? <Link to={`/app/${ws.companyId}/settings/billing`}>{plan.planId ? 'Renew now' : 'Choose a plan'}</Link> : <span>Ask the company owner to renew.</span>}
         </div>
       )}
 
@@ -163,12 +163,13 @@ export function Sidebar() {
           <ul role="list" aria-labelledby="channels-h" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {rooms.map((c) => (
               <li key={c.id}>
-                <NavLink to={`/app/${ws.companyId}/c/${c.id}`} className={({ isActive }) => `side-item ${isActive ? 'active' : ''} ${unread(c) ? 'unread' : ''}`}>
+                <NavLink to={`/app/${ws.companyId}/c/${c.id}`} className={({ isActive }) => `side-item ${isActive ? 'active' : ''} ${unread(c) ? 'unread' : ''} ${ws.muted.has(c.id) ? 'muted' : ''}`}>
                   <span className="hash" aria-hidden="true">
                     {c.kind === 'private' ? <Icon name="lock" /> : '#'}
                   </span>
                   <span className="label-text">{c.name}</span>
-                  {unread(c) && <span className="dot" aria-label="unread" />}
+                  {ws.muted.has(c.id) && <span className="sr-only">, muted</span>}
+                  {unread(c) && !ws.muted.has(c.id) && <span className="dot" aria-label="unread" />}
                 </NavLink>
               </li>
             ))}
@@ -203,10 +204,11 @@ export function Sidebar() {
               const other = c.memberIds.find((u) => u !== uid) ?? uid;
               return (
                 <li key={c.id}>
-                  <NavLink to={`/app/${ws.companyId}/c/${c.id}`} className={({ isActive }) => `side-item ${isActive ? 'active' : ''} ${unread(c) ? 'unread' : ''}`}>
+                  <NavLink to={`/app/${ws.companyId}/c/${c.id}`} className={({ isActive }) => `side-item ${isActive ? 'active' : ''} ${unread(c) ? 'unread' : ''} ${ws.muted.has(c.id) ? 'muted' : ''}`}>
                     <Avatar id={other} name={ws.channelLabel(c)} online={ws.isOnline(other)} />
                     <span className="label-text">{ws.channelLabel(c)}</span>
-                    {unread(c) && <span className="dot" aria-label="unread" />}
+                    {ws.muted.has(c.id) && <span className="sr-only">, muted</span>}
+                  {unread(c) && !ws.muted.has(c.id) && <span className="dot" aria-label="unread" />}
                   </NavLink>
                 </li>
               );
@@ -303,6 +305,9 @@ export function Sidebar() {
               {theme === t && <Icon name="check" />}
             </button>
           ))}
+          <button role="menuitem" onClick={() => ws.markAllRead()}>
+            <Icon name="check" /> Mark everything as read
+          </button>
           <div className="sep" />
           {!app.installed && (
             <button role="menuitem" onClick={() => (app.canPrompt ? app.install() : nav('/download'))}>

@@ -1,6 +1,6 @@
-import { collection, doc, onSnapshot, runTransaction, setDoc, type Unsubscribe } from 'firebase/firestore';
+import { collection, deleteDoc, doc, onSnapshot, runTransaction, setDoc, type Unsubscribe } from 'firebase/firestore';
 import { db } from './firebase';
-import { newChannelKey, unwrapChannelKey, wrapChannelKey, wrapContext, type IdentityKeys, type WrappedKey } from './crypto';
+import { keyCommitment, newChannelKey, unwrapChannelKey, wrapChannelKey, wrapContext, type IdentityKeys, type WrappedKey } from './crypto';
 import type { Channel, KeyDoc, Member } from './types';
 
 /**
@@ -121,23 +121,35 @@ export class KeyRing {
 
   private async unwrapMine(channelId: string) {
     const mine = this.docs.get(channelId)?.get(this.uid);
-    if (!mine || mine.recipientFp !== this.identity.fingerprint) return;
+    if (!mine || mine.recipientFp !== this.identity.fingerprint) {
+      this.emit();
+      return;
+    }
     let m = this.keys.get(channelId);
     if (!m) this.keys.set(channelId, (m = new Map()));
-    let changed = false;
+    const commits = this.channels.get(channelId)?.keyCommits ?? {};
+    let bad = false;
     for (const [v, wrapped] of Object.entries(mine.versions ?? {})) {
       const version = Number(v);
       const tag = `${channelId}/${v}/${wrapped.ct.slice(0, 16)}`;
       if (m.has(version) || this.failedUnwrap.has(tag)) continue;
       try {
-        m.set(version, await unwrapChannelKey(wrapped, this.identity, wrapContext(this.companyId, channelId, version, this.uid)));
-        changed = true;
-      } catch {
+        const key = await unwrapChannelKey(wrapped, this.identity, wrapContext(this.companyId, channelId, version, this.uid));
+        const expected = commits[v];
+        // Channels made before commitments existed have none for their old keys.
+        if (expected && (await keyCommitment(key, this.companyId, channelId, version)) !== expected) throw new Error('key does not match its commitment');
+        m.set(version, key);
+      } catch (e) {
+        console.warn('rejected a channel key copy', channelId, v, e);
         this.failedUnwrap.add(tag);
+        bad = true;
       }
     }
-    if (changed) this.emit();
-    else this.emit(); // loaded state changed
+    this.emit();
+    // Throw away a copy we cannot use so that a teammate sends a good one.
+    if (bad && !this.disposed) {
+      await deleteDoc(doc(db, 'companies', this.companyId, 'channels', channelId, 'keys', this.uid)).catch(() => undefined);
+    }
   }
 
   private scheduleHeal(channelId: string) {
@@ -185,12 +197,14 @@ export class KeyRing {
           versions[String(v)] = await wrapChannelKey(key, { uid: this.uid, keys: this.identity }, member.publicKey, wrapContext(this.companyId, ch.id, v, uid));
         }
       }
-      if (!Object.keys(versions).length) continue;
+      const entries = Object.entries(versions);
+      if (!entries.length) continue;
       const ref = doc(db, 'companies', this.companyId, 'channels', ch.id, 'keys', uid);
-      if (fresh) {
-        await setDoc(ref, { recipientFp: member.publicKeyFp, versions });
-      } else {
-        await setDoc(ref, { recipientFp: member.publicKeyFp, versions }, { merge: true });
+      // The rules accept at most three new versions per write.
+      for (let i = 0; i < entries.length; i += 3) {
+        const part = Object.fromEntries(entries.slice(i, i + 3));
+        if (fresh && i === 0) await setDoc(ref, { recipientFp: member.publicKeyFp, versions: part });
+        else await setDoc(ref, { recipientFp: member.publicKeyFp, versions: part }, { merge: true });
       }
     }
   }
@@ -198,6 +212,7 @@ export class KeyRing {
   private async rotate(ch: Channel) {
     const key = await newChannelKey();
     let newVersion = 0;
+    const commitFor = new Map<number, string>();
     await runTransaction(db, async (tx) => {
       const ref = doc(db, 'companies', this.companyId, 'channels', ch.id);
       const snap = await tx.get(ref);
@@ -205,7 +220,8 @@ export class KeyRing {
       if (!cur || !(cur.keyVersion === 0 || cur.rekeyNeeded) || !cur.memberIds.includes(this.uid)) throw new Error('no rotation needed');
       newVersion = cur.keyVersion + 1;
       const keyDocs = await Promise.all(cur.memberIds.map((u) => tx.get(doc(db, 'companies', this.companyId, 'channels', ch.id, 'keys', u))));
-      tx.update(ref, { keyVersion: newVersion, rekeyNeeded: false });
+      if (!commitFor.has(newVersion)) commitFor.set(newVersion, await keyCommitment(key, this.companyId, ch.id, newVersion));
+      tx.update(ref, { keyVersion: newVersion, rekeyNeeded: false, [`keyCommits.${newVersion}`]: commitFor.get(newVersion) });
       for (let i = 0; i < cur.memberIds.length; i++) {
         const uid = cur.memberIds[i];
         const member = this.members.get(uid);

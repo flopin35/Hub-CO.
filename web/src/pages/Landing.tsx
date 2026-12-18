@@ -20,7 +20,7 @@ const FAQ = [
   },
   {
     q: 'How does pricing work?',
-    a: `One flat price for your whole company, however many people you invite: $24 a month, $150 for 6 months or $300 a year, plus ${VAT_LABEL}. Every company starts with a ${TRIAL_DAYS}-day free trial, no card needed.`,
+    a: `One flat price for your whole company, however many people you invite: $15 a month, $78 for 6 months ($13 a month) or $144 a year ($12 a month), plus ${VAT_LABEL}. Every company starts with a ${TRIAL_DAYS}-day free trial, no card needed.`,
   },
   {
     q: 'How do we pay?',
@@ -98,7 +98,7 @@ export default function Landing() {
                   How we keep it private
                 </a>
               </div>
-              <p className="l-fine">No card needed for the trial. From $24 a month for the whole company.</p>
+              <p className="l-fine">No card needed for the trial. From $12 a month for the whole company, billed yearly.</p>
             </div>
             <HeroMock />
           </div>
@@ -192,7 +192,8 @@ export default function Landing() {
               {PLANS.map((p) => {
                 const b = priceBreakdown(p, DEFAULT_VAT_RATE);
                 return (
-                  <div className={`l-price ${p.id === 'monthly' ? 'best' : ''}`} key={p.id}>
+                  <div className={`l-price ${p.id === 'annual' ? 'best' : ''}`} key={p.id}>
+                    {p.id === 'annual' && <span className="badge">Best value</span>}
                     <h3>{p.name}</h3>
                     <div className="amt">
                       ${p.priceUsd}
@@ -202,7 +203,7 @@ export default function Landing() {
                       plus {VAT_LABEL}: {formatUsd(b.total)} in total
                     </div>
                     <p>{planBlurb(p)}</p>
-                    <Link className={`btn btn-block ${p.id === 'monthly' ? 'btn-primary' : ''}`} to={signedIn ? '/app' : '/signup'}>
+                    <Link className={`btn btn-block ${p.id === 'annual' ? 'btn-primary' : ''}`} to={signedIn ? '/app' : '/signup'}>
                       Start free trial
                     </Link>
                   </div>

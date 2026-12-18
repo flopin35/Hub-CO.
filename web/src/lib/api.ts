@@ -17,7 +17,7 @@ function call<I, O>(name: string) {
 }
 
 export const api = {
-  createCompany: call<{ name: string }, { companyId: string }>('createCompany'),
+  createCompany: call<{ name: string }, { companyId: string; trial?: boolean }>('createCompany'),
   renameCompany: call<{ companyId: string; name: string }, { ok: true }>('renameCompany'),
   createInvite: call<{ companyId: string; role: Role; email?: string }, { inviteId: string; code: string }>('createInvite'),
   revokeInvite: call<{ companyId: string; inviteId: string }, { ok: true }>('revokeInvite'),

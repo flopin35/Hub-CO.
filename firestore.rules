@@ -78,6 +78,14 @@ service cloud.firestore {
             && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time;
         }
 
+        // Conversations this person muted. Only they see the list; the
+        // notification function skips them.
+        match /mutes/{ch} {
+          allow read, delete: if isMember(cid) && me() == m;
+          allow create, update: if isMember(cid) && me() == m
+            && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at == request.time;
+        }
+
         // Per-person send counter: at most 60 messages a minute. Every message is
         // written in the same batch as this counter (see messages below).
         match /limits/{k} {

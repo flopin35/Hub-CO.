@@ -21,8 +21,9 @@ export default function CreateCompany() {
     setBusy(true);
     setError(null);
     try {
-      const { companyId } = await api.createCompany({ name: name.trim() });
-      nav(`/app/${companyId}/c/general?welcome=1`, { replace: true });
+      const { companyId, trial } = await api.createCompany({ name: name.trim() });
+      // The free trial is once per person; later companies go straight to plans.
+      nav(trial === false ? `/app/${companyId}/settings/billing` : `/app/${companyId}/c/general?welcome=1`, { replace: true });
     } catch (err) {
       setError(friendlyError(err));
       setBusy(false);

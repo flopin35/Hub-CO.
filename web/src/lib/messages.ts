@@ -9,8 +9,6 @@ import {
   updateDoc,
   writeBatch,
   deleteField,
-  arrayUnion,
-  arrayRemove,
   FieldPath,
 } from 'firebase/firestore';
 import { getBytes, ref as sref, uploadBytesResumable } from 'firebase/storage';
@@ -18,9 +16,39 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { db, storage } from './firebase';
 import { decryptFile, encryptFile, open, seal } from './crypto';
 import type { KeyRing } from './keyring';
+import { sendCounter } from './sendLimit';
 import type { DecryptedMessage, FileRef, MessageBody, MessageDoc } from './types';
 
 export const PAGE = 60;
+
+const EMOJI_KEY = /[^\w-]/; // uids are [A-Za-z0-9_-]; emoji keys are not
+
+/** The emoji this person reacted with, reading both the current and the old layout. */
+export function myReactions(r: Record<string, string[]> | undefined, uid: string): string[] {
+  const own = r?.[uid];
+  return Array.isArray(own) ? own : [];
+}
+
+/** Groups reactions by emoji: [{ emoji, uids }], in first-seen order. */
+export function groupReactions(r: Record<string, string[]> | undefined): { emoji: string; uids: string[] }[] {
+  const out = new Map<string, string[]>();
+  for (const [k, list] of Object.entries(r ?? {})) {
+    if (!Array.isArray(list)) continue;
+    if (EMOJI_KEY.test(k)) {
+      // Old layout: reactions[emoji] = [uid, ...]
+      const cur = out.get(k) ?? [];
+      for (const u of list) if (!cur.includes(u)) cur.push(u);
+      out.set(k, cur);
+    } else {
+      for (const e of list) {
+        const cur = out.get(e) ?? [];
+        if (!cur.includes(k)) cur.push(k);
+        out.set(e, cur);
+      }
+    }
+  }
+  return [...out].map(([emoji, uids]) => ({ emoji, uids }));
+}
 export const MAX_FILE = 25 * 1024 * 1024;
 
 export function messageAad(cid: string, chId: string, mid: string, sender: string) {
@@ -45,6 +73,9 @@ export function useMessages(cid: string, chId: string, uid: string, keyring: Key
   const [decrypted, setDecrypted] = useState<Map<string, MessageBody | null>>(new Map());
   const [outbox, setOutbox] = useState<Outgoing[]>([]);
   const cache = useRef(new Map<string, MessageBody | null>());
+
+  // Load the send counter early so the first message goes out without a wait.
+  useEffect(() => void sendCounter(cid, uid), [cid, uid]);
 
   useEffect(() => {
     setRaw(null);
@@ -127,14 +158,16 @@ export function useMessages(cid: string, chId: string, uid: string, keyring: Key
       if (!cur) throw new Error('This channel key has not reached your device yet.');
       const sealed = await seal(cur.key, body, messageAad(cid, chId, id, uid));
       const chRef = doc(db, 'companies', cid, 'channels', chId);
-      const batch = writeBatch(db);
-      batch.set(doc(chRef, 'messages', id), { senderId: uid, keyVersion: cur.version, ...sealed, createdAt: serverTimestamp() });
-      batch.update(chRef, { lastMessageAt: serverTimestamp() });
-      const commit = batch.commit();
       // Seed the decrypt cache so our own message shows instantly, even offline.
       cache.current.set(`${id}:${sealed.ct.length}:${sealed.ct.slice(-12)}`, body);
       setDecrypted(new Map(cache.current));
-      await commit;
+      await sendCounter(cid, uid).commit(
+        (batch) => {
+          batch.set(doc(chRef, 'messages', id), { senderId: uid, keyVersion: cur.version, ...sealed, createdAt: serverTimestamp() });
+          batch.update(chRef, { lastMessageAt: serverTimestamp() });
+        },
+        () => writeBatch(db),
+      );
     },
     [cid, chId, uid, keyring],
   );
@@ -204,11 +237,13 @@ export function useMessages(cid: string, chId: string, uid: string, keyring: Key
 
   const react = useCallback(
     async (m: DecryptedMessage, emoji: string) => {
-      const mine = m.reactions?.[emoji]?.includes(uid);
+      // Reactions are stored per person: reactions[uid] = [emoji, ...].
+      const mineNow = myReactions(m.reactions, uid);
+      const next = mineNow.includes(emoji) ? mineNow.filter((e) => e !== emoji) : [...mineNow, emoji].slice(-8);
       await updateDoc(
         doc(db, 'companies', cid, 'channels', chId, 'messages', m.id),
-        new FieldPath('reactions', emoji),
-        mine ? arrayRemove(uid) : arrayUnion(uid),
+        new FieldPath('reactions', uid),
+        next.length ? next : deleteField(),
       );
     },
     [cid, chId, uid],

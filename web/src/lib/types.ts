@@ -42,6 +42,8 @@ export interface Channel {
   createdBy: string;
   keyVersion: number;
   rekeyNeeded: boolean;
+  /** sha256 fingerprints of each key version, see keyCommitment(). */
+  keyCommits?: Record<string, string>;
   lastMessageAt?: number;
   archived?: boolean;
 }

@@ -12,9 +12,9 @@ export interface Plan {
 }
 
 export const PLANS: Plan[] = [
-  { id: 'monthly', name: 'Monthly', months: 1, priceUsd: 24, paystackInterval: 'monthly', blurb: 'Pay as you go. Cancel any time.' },
-  { id: 'semiannual', name: '6 months', months: 6, priceUsd: 150, paystackInterval: 'biannually', blurb: 'Billed every 6 months. Fewer invoices to process.' },
-  { id: 'annual', name: 'Yearly', months: 12, priceUsd: 300, paystackInterval: 'annually', blurb: 'Billed once a year. One invoice, all year covered.' },
+  { id: 'monthly', name: 'Monthly', months: 1, priceUsd: 15, paystackInterval: 'monthly', blurb: 'Pay as you go. Cancel any time.' },
+  { id: 'semiannual', name: '6 months', months: 6, priceUsd: 78, paystackInterval: 'biannually', blurb: 'Works out to $13 a month. Save 13% on monthly.' },
+  { id: 'annual', name: 'Yearly', months: 12, priceUsd: 144, paystackInterval: 'annually', blurb: 'Works out to $12 a month. Save 20% on monthly.' },
 ];
 
 export const TRIAL_DAYS = 7;

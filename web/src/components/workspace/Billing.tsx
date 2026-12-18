@@ -40,7 +40,6 @@ export function PlanPicker({ value, onChange, name = 'plan' }: { value: PlanId; 
               + {formatUsd(b.vat)} {VAT_LABEL} ({Math.round(VAT * 100)}%)
             </span>
             <span className="blurb">{planBlurb(p)}</span>
-            {p.months > 1 && <span className="hint">{formatUsd(Math.round((p.priceUsd * 100) / p.months))} a month before VAT</span>}
           </label>
         );
       })}
@@ -162,7 +161,9 @@ export function Billing() {
           }
         : plan.status === 'past_due'
           ? { label: 'Payment failed', tone: 'badge-ember', text: 'Your last renewal failed. Update your card to avoid losing access.' }
-          : { label: 'Ended', tone: '', text: 'Your plan has ended. Everyone can still read past messages, but no one can send until you renew.' };
+          : !plan.planId
+            ? { label: 'No plan yet', tone: '', text: 'The free trial is once per person and yours was used on another company. Pick a plan to start messaging here.' }
+            : { label: 'Ended', tone: '', text: 'Your plan has ended. Everyone can still read past messages, but no one can send until you renew.' };
 
   const canBuy = !(plan.status === 'active' && active && !plan.cancelAtPeriodEnd);
 
@@ -190,7 +191,7 @@ export function Billing() {
 
       {canBuy && (
         <section>
-          <h2 style={{ fontSize: 17, marginBottom: 4 }}>{plan.status === 'trialing' ? 'Choose a plan' : 'Renew'}</h2>
+          <h2 style={{ fontSize: 17, marginBottom: 4 }}>{plan.status === 'trialing' || !plan.planId ? 'Choose a plan' : 'Renew'}</h2>
           <p className="hint" style={{ marginBottom: 18 }}>
             One price for the whole company, however many members you add. Prices are in US dollars and exclude {VAT_LABEL}.
           </p>
