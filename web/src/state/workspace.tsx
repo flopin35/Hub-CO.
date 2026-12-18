@@ -174,13 +174,13 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
   useEffect(() => {
     setEmails(new Map());
     if (!myRole) return;
-    const put = (id: string, e: unknown) => typeof e === 'string' && e;
+    const put = (e: unknown) => typeof e === 'string' && !!e;
     if (seesEmails) {
       return onSnapshot(
         collection(db, 'companies', companyId, 'memberEmails'),
         (snap) => {
           const m = new Map<string, string>();
-          snap.forEach((d) => put(d.id, d.get('email')) && m.set(d.id, d.get('email')));
+          snap.forEach((d) => put(d.get('email')) && m.set(d.id, d.get('email')));
           setEmails(m);
         },
         () => undefined,
@@ -188,7 +188,7 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
     }
     return onSnapshot(
       doc(db, 'companies', companyId, 'memberEmails', uid),
-      (d) => setEmails(new Map(put(uid, d.get('email')) ? [[uid, d.get('email') as string]] : [])),
+      (d) => setEmails(new Map(put(d.get('email')) ? [[uid, d.get('email') as string]] : [])),
       () => undefined,
     );
   }, [companyId, uid, myRole, seesEmails]);
