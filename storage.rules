@@ -1,7 +1,8 @@
 rules_version = '2';
 
 // Files are encrypted on the device before upload, so Storage only ever holds
-// ciphertext. Only members of the channel can fetch it.
+// ciphertext. Only members of the channel can fetch it. Membership is looked up in
+// Firestore, so the Storage service account needs the Firestore rules role.
 service firebase.storage {
   match /b/{bucket}/o {
     match /companies/{cid}/channels/{ch}/{file} {

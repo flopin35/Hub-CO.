@@ -321,7 +321,7 @@ export const deleteChannel = onCall(async (req) => {
 
 // ---------- accounts ----------
 
-export const deleteCompany = onCall(async (req) => {
+export const deleteCompany = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
   const uid = requireAuth(req);
   const cid = str(req.data?.companyId, 'company');
   if ((await requireRole(cid, uid)) !== 'owner') throw new HttpsError('permission-denied', 'Only the owner can delete the company.');
@@ -344,7 +344,7 @@ async function purgeCompany(cid: string) {
 }
 
 /** Google Play requires in-app account deletion. */
-export const deleteAccount = onCall(async (req) => {
+export const deleteAccount = onCall({ secrets: [PAYSTACK_SECRET] }, async (req) => {
   const uid = requireAuth(req);
   const user = await db.doc(`users/${uid}`).get();
   const cids: string[] = user.get('companyIds') ?? [];
