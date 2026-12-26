@@ -28,7 +28,10 @@ export interface Member {
   email: string;
   title?: string;
   publicKey: string;
+  /** Worked out on this device from publicKey, never taken from the server. */
   publicKeyFp: string;
+  /** The published fingerprint does not belong to the published key. No keys are shared with this person. */
+  keyInvalid?: boolean;
   lastActive?: number;
   joinedAt?: number;
 }

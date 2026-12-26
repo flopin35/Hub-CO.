@@ -59,7 +59,10 @@ npx --prefix tests firebase emulators:start --only auth,firestore,storage,functi
 npm --prefix web run dev   # http://localhost:5173
 ```
 
-Run the tests with `npm --prefix tests test` (emulators must be running for the rules tests).
+With the emulators running, test the rules and encryption with `npx --prefix tests vitest run --root tests`.
+
+With the web app running too, `node tests/e2e/features.mjs` checks channels, file sharing and encryption
+with two real browser users, and looks at what the server stored (first time: `npx --prefix tests playwright install chromium`).
 
 ## Go live
 
