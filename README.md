@@ -63,6 +63,7 @@ With the emulators running, test the rules and encryption with `npx --prefix tes
 
 With the web app running too, `node tests/e2e/features.mjs` checks channels, file sharing and encryption
 with two real browser users, and looks at what the server stored (first time: `npx --prefix tests playwright install chromium`).
+`node tests/e2e/flows.mjs` does the same for roles, private channels, removal, password change and reset.
 
 ## Go live
 
@@ -91,6 +92,11 @@ with two real browser users, and looks at what the server stored (first time: `n
    `https://<your-domain>/api/paystack-webhook`.
 7. **Domain.** Connect your domain in Firebase Hosting and add it to Authentication >
    Settings > Authorized domains.
+8. **Let the site download files.** Browsers block file downloads until the storage bucket
+   allows your site's address. Put every address you use in `storage-cors.json`, then run:
+   `gcloud storage buckets update gs://<storage-bucket> --cors-file=storage-cors.json`
+9. **Check the live site.** `node tests/live/features.mjs` signs up two throwaway accounts, tests
+   channels, messages and files up to 25 MB, then deletes them.
 
 ## Security switches (Firebase console)
 

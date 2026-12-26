@@ -48,7 +48,7 @@ async function signUp(name) {
   return p;
 }
 async function signIn(p, name, password) {
-  await p.goto(`${SITE}/login`);
+  await p.goto(`${SITE}/signin`);
   await p.getByLabel(/email/i).first().fill(emailOf(name));
   await p.getByLabel('Password', { exact: true }).fill(password);
   await p.getByRole('button', { name: /^(Sign|Log) in$/ }).click();
