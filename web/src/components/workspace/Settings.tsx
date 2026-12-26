@@ -8,7 +8,8 @@ import { api } from '../../lib/api';
 import { db } from '../../lib/firebase';
 import { friendlyError } from '../../lib/errors';
 import { fmtAgo, fmtDate } from '../../lib/format';
-import { disablePush, enablePush, pushSupported } from '../../lib/push';
+import { PLAY_URL } from '../../lib/install';
+import { disablePush, enablePush, pushConfigured, pushSupported } from '../../lib/push';
 import { getTheme, setTheme, type Theme } from '../../lib/theme';
 import { KeyMismatchError, useSession } from '../../state/session';
 import { useCan, useWorkspace } from '../../state/workspace';
@@ -168,7 +169,11 @@ function Profile() {
             Notify me on this device about new messages
           </label>
         ) : (
-          <p className="hint">Notifications are not available in this browser. Install Hub CO from Google Play or add it to your home screen to get them.</p>
+          <p className="hint">
+            {!pushConfigured
+              ? 'Notifications are not switched on for Hub CO yet.'
+              : `Notifications are not available in this browser. ${PLAY_URL ? 'Install Hub CO from Google Play or add it' : 'Add Hub CO'} to your home screen to get them.`}
+          </p>
         )}
       </Section>
     </>
