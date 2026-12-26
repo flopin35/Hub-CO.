@@ -20,7 +20,7 @@ import { ROLE_RANK, can, type Role } from '@shared/roles';
 import { hasAccess, type CompanyPlan } from '@shared/billing';
 import { db } from '../lib/firebase';
 import { KeyRing } from '../lib/keyring';
-import { keyCommitment, newChannelKey, wrapChannelKey, wrapContext } from '../lib/crypto';
+import { fingerprintOf, keyCommitment, newChannelKey, wrapChannelKey, wrapContext } from '../lib/crypto';
 import type { Channel, ChannelKind, Company, Member } from '../lib/types';
 import { useSession } from './session';
 
@@ -143,20 +143,32 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
 
   useEffect(() => {
     setMembersReady(false);
-    return onSnapshot(
+    const fps = new Map<string, string>(); // public key -> fingerprint
+    let latest = 0;
+    let stop = false;
+    const unsub = onSnapshot(
       collection(db, 'companies', companyId, 'members'),
-      (snap) => {
+      async (snap) => {
+        const turn = ++latest;
+        // Safety numbers must come from the key itself. If we showed the fingerprint the
+        // server sent, it could swap someone's key and the numbers would still match.
+        const keys = snap.docs.map((d) => d.get('publicKey') as unknown).filter((k): k is string => typeof k === 'string' && !!k && !fps.has(k));
+        for (const k of keys) fps.set(k, await fingerprintOf(k));
+        if (stop || turn !== latest) return;
         const m = new Map<string, Member>();
         snap.forEach((d) => {
           const x = d.data();
+          const fp = fps.get(x.publicKey) ?? '';
+          const keyInvalid = !!x.publicKey && fp !== x.publicKeyFp;
           m.set(d.id, {
             uid: d.id,
             role: x.role,
             displayName: x.displayName || 'Member',
             email: x.email ?? '',
             title: x.title,
-            publicKey: x.publicKey,
-            publicKeyFp: x.publicKeyFp,
+            publicKey: keyInvalid ? '' : x.publicKey,
+            publicKeyFp: fp,
+            keyInvalid,
             lastActive: ms(x.lastActive),
             joinedAt: ms(x.joinedAt),
           });
@@ -166,6 +178,10 @@ export function WorkspaceProvider({ companyId, children }: { companyId: string; 
       },
       () => setMissing(true),
     );
+    return () => {
+      stop = true;
+      unsub();
+    };
   }, [companyId]);
 
   const myRole = rawMembers.get(uid)?.role ?? null;

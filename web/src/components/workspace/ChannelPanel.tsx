@@ -172,6 +172,12 @@ export function ChannelPanel({ channel: ch, onClose }: { channel: Channel; onClo
             </div>
             {isDm && other ? (
               <>
+                {other.keyInvalid && (
+                  <div className="alert alert-error" role="alert" style={{ fontSize: 13.5 }}>
+                    {other.displayName.split(' ')[0]}’s encryption key failed a security check, so this device will not share any new keys with it. Check with them in person or on a call before
+                    you send anything sensitive.
+                  </div>
+                )}
                 <div className="hint">
                   To confirm no one is in the middle, compare this safety number with {other.displayName.split(' ')[0]}, in person or on a call. It should match on both of your
                   screens.

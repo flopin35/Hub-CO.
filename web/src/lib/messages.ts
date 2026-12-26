@@ -22,6 +22,7 @@ import { friendlyError } from './errors';
 import type { DecryptedMessage, FileRef, MessageBody, MessageDoc } from './types';
 
 export const PAGE = 60;
+const MAX_RETRIES = 6;
 
 const EMOJI_KEY = /[^\w-]/; // uids are [A-Za-z0-9_-]; emoji keys are not
 
@@ -68,13 +69,14 @@ interface Outgoing {
 }
 
 /** Live, decrypted message list for one channel, plus an outbox for sends. */
-export function useMessages(cid: string, chId: string, uid: string, keyring: KeyRing | null, keyTick: number) {
+export function useMessages(cid: string, chId: string, uid: string, keyring: KeyRing | null, keyTick: number, isMember: boolean) {
   const [count, setCount] = useState(PAGE);
   const [raw, setRaw] = useState<MessageDoc[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [decrypted, setDecrypted] = useState<Map<string, MessageBody | null>>(new Map());
   const [outbox, setOutbox] = useState<Outgoing[]>([]);
   const cache = useRef(new Map<string, MessageBody | null>());
+  const [attempt, setAttempt] = useState(0);
 
   // Load the send counter early so the first message goes out without a wait.
   useEffect(() => void sendCounter(cid, uid), [cid, uid]);
@@ -87,9 +89,18 @@ export function useMessages(cid: string, chId: string, uid: string, keyring: Key
     setDecrypted(new Map());
   }, [cid, chId]);
 
+  useEffect(() => setAttempt(0), [cid, chId, isMember]);
+
   useEffect(() => {
+    // Only members may read messages. Start listening once this person has joined.
+    if (!isMember) {
+      setRaw([]);
+      setHasMore(false);
+      return;
+    }
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const q = query(collection(db, 'companies', cid, 'channels', chId, 'messages'), orderBy('createdAt', 'desc'), limit(count));
-    return onSnapshot(
+    const unsub = onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snap) => {
@@ -113,9 +124,18 @@ export function useMessages(cid: string, chId: string, uid: string, keyring: Key
         setRaw(list);
         setHasMore(snap.size >= count);
       },
-      () => setRaw([]),
+      () => {
+        // Right after joining, the server may not know about it yet. A listener that
+        // was refused never recovers by itself, so open a new one.
+        if (attempt < MAX_RETRIES) retry = setTimeout(() => setAttempt((n) => n + 1), 400 * 2 ** attempt);
+        else setRaw([]);
+      },
     );
-  }, [cid, chId, count]);
+    return () => {
+      clearTimeout(retry);
+      unsub();
+    };
+  }, [cid, chId, count, isMember, attempt]);
 
   // Decrypt whatever is new or edited.
   useEffect(() => {

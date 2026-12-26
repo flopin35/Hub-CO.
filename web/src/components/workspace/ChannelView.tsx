@@ -30,7 +30,7 @@ export function ChannelView({ panelOpen, setPanelOpen }: { panelOpen: boolean; s
   const online = useOnline();
   const ch = ws.channels.find((c) => c.id === channelId);
   const isMember = !!ch?.memberIds.includes(uid);
-  const msgs = useMessages(ws.companyId, channelId, uid, ws.keyring, ws.keyVersion);
+  const msgs = useMessages(ws.companyId, channelId, uid, ws.keyring, ws.keyVersion, isMember);
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
   const [showJump, setShowJump] = useState(false);

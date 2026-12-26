@@ -21,6 +21,7 @@ export class KeyRing {
   private listeners = new Set<() => void>();
   private healTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private healing = new Set<string>();
+  private retries = new Map<string, { n: number; timer?: ReturnType<typeof setTimeout> }>();
   private failedUnwrap = new Set<string>();
   private loaded = new Set<string>();
   private disposed = false;
@@ -49,6 +50,7 @@ export class KeyRing {
     this.subs.forEach((u) => u());
     this.subs.clear();
     this.healTimers.forEach((t) => clearTimeout(t));
+    this.retries.forEach((r) => clearTimeout(r.timer));
     this.listeners.clear();
   }
 
@@ -63,32 +65,49 @@ export class KeyRing {
         this.subs.delete(id);
         this.docs.delete(id);
         this.loaded.delete(id);
+        clearTimeout(this.retries.get(id)?.timer);
+        this.retries.delete(id);
       }
     }
     for (const ch of mine) {
       const prev = this.channels.get(ch.id);
       this.channels.set(ch.id, ch);
       if (!this.subs.has(ch.id)) {
-        this.subs.set(
-          ch.id,
-          onSnapshot(
-            collection(db, 'companies', this.companyId, 'channels', ch.id, 'keys'),
-            (snap) => {
-              const m = new Map<string, KeyDoc>();
-              snap.forEach((d) => m.set(d.id, d.data() as KeyDoc));
-              this.docs.set(ch.id, m);
-              this.loaded.add(ch.id);
-              void this.unwrapMine(ch.id).then(() => this.scheduleHeal(ch.id));
-            },
-            () => undefined,
-          ),
-        );
+        this.listen(ch.id);
       } else if (!prev || prev.keyVersion !== ch.keyVersion || prev.rekeyNeeded !== ch.rekeyNeeded || prev.memberIds.join() !== ch.memberIds.join()) {
         this.scheduleHeal(ch.id);
       }
     }
     // Members' keys may have changed (password reset), so re-check everything.
     for (const ch of mine) this.scheduleHeal(ch.id);
+  }
+
+  private listen(channelId: string) {
+    this.subs.set(
+      channelId,
+      onSnapshot(
+        collection(db, 'companies', this.companyId, 'channels', channelId, 'keys'),
+        (snap) => {
+          this.retries.delete(channelId);
+          const m = new Map<string, KeyDoc>();
+          snap.forEach((d) => m.set(d.id, d.data() as KeyDoc));
+          this.docs.set(channelId, m);
+          this.loaded.add(channelId);
+          void this.unwrapMine(channelId).then(() => this.scheduleHeal(channelId));
+        },
+        () => {
+          // Refused, usually because the server has not saved our joining yet.
+          // Listeners do not recover by themselves, so open a new one.
+          const r = this.retries.get(channelId) ?? { n: 0 };
+          if (this.disposed || r.n >= 6) return;
+          r.timer = setTimeout(() => {
+            if (!this.disposed && this.subs.has(channelId)) this.listen(channelId);
+          }, 400 * 2 ** r.n);
+          r.n++;
+          this.retries.set(channelId, r);
+        },
+      ),
+    );
   }
 
   has(channelId: string, version: number): boolean {
