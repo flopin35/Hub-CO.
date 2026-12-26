@@ -2,12 +2,13 @@
 // channels, messages, a small file, a file of exactly 25 MB, and that nothing readable
 // leaves the browser. Deletes both accounts and the company at the end.
 //   SITE=https://hub-co-blond.vercel.app node tests/live/features.mjs
-// Optional: CHROMIUM=/path/to/chrome
+// Optional: CHROMIUM=/path/to/chrome, RELOAD_CREATOR=1 for builds without the join fix,
+// BUILD_DIR=/path/to/dist to try an unreleased build at the live address (only in these test browsers)
 import { chromium } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join, normalize } from 'node:path';
 
 const SITE = process.env.SITE ?? 'https://hub-co-blond.vercel.app';
 const stamp = Date.now().toString(36);
@@ -31,7 +32,17 @@ const problems = [];
 let sentBytes = 0;
 
 async function person(name) {
-  const page = await (await browser.newContext({ viewport: { width: 1280, height: 820 }, acceptDownloads: true })).newPage();
+  const build = process.env.BUILD_DIR;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, acceptDownloads: true, ...(build ? { serviceWorkers: 'block' } : {}) });
+  if (build) {
+    const types = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.webmanifest': 'application/manifest+json' };
+    await context.route(`${SITE}/**`, (r) => {
+      const file = join(build, normalize(new URL(r.request().url()).pathname));
+      const hit = extname(file) && existsSync(file);
+      return r.fulfill({ body: readFileSync(hit ? file : join(build, 'index.html')), contentType: hit ? (types[extname(file)] ?? 'application/octet-stream') : 'text/html' });
+    });
+  }
+  const page = await context.newPage();
   page.setDefaultTimeout(30000);
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message.slice(0, 200)}`));
   page.on('console', (m) => m.type() === 'error' && problems.push(`${name}: ${m.text().slice(0, 200)}`));
@@ -125,6 +136,12 @@ try {
   await b.getByRole('menuitem', { name: 'Browse channels' }).click();
   await b.getByRole('dialog').getByRole('button', { name: /launch-plan/ }).click();
   const boxB = b.getByRole('textbox', { name: 'Message #launch-plan' });
+  await b.waitForURL((u) => a.url().endsWith(u.pathname));
+  // Builds from before the join fix only share the key after the creator reloads.
+  if (process.env.RELOAD_CREATOR === '1') {
+    await a.reload();
+    await boxA.waitFor();
+  }
   await boxB.waitFor();
   await b.waitForTimeout(1500);
   await b.reload();
