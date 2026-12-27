@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Logo } from '../components/Logo';
 import { TRIAL_DAYS, VAT_LABEL } from '@shared/billing';
 
-const SUPPORT = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined) || 'flopindipping@gmail.com';
+const SUPPORT = (import.meta.env.VITE_SUPPORT_EMAIL as string | undefined) || 'info@xcodesgh.com';
 const OPERATOR = (import.meta.env.VITE_LEGAL_NAME as string | undefined) || 'Hub CO';
 const UPDATED = '17 December 2026';
 

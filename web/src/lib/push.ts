@@ -6,6 +6,9 @@ import { deviceId } from './sessions';
 
 const VAPID = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined;
 
+/** False until the web push key is set in the site's settings, so no browser can turn alerts on. */
+export const pushConfigured = !!VAPID;
+
 export function pushSupported() {
   return 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window && !!VAPID && !usingEmulators;
 }

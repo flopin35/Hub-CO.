@@ -4,6 +4,7 @@ import { DEFAULT_VAT_RATE, PLANS, TRIAL_DAYS, VAT_LABEL, formatUsd, planBlurb, p
 import { Logo } from '../components/Logo';
 import { Icon } from '../components/Icon';
 import { useSession } from '../state/session';
+import { PLAY_URL } from '../lib/install';
 
 const FAQ = [
   {
@@ -28,7 +29,9 @@ const FAQ = [
   },
   {
     q: 'Does it work on phones?',
-    a: 'Yes. Hub CO runs in any modern browser on PC and Mac, and is available as an Android app on Google Play. You can also add it to your home screen on iPhone. See the Download page for steps.',
+    a: PLAY_URL
+      ? 'Yes. Hub CO runs in any modern browser on PC and Mac, and is available as an Android app on Google Play. You can also add it to your home screen on iPhone. See the Download page for steps.'
+      : 'Yes. Hub CO runs in any modern browser on PC and Mac, and you can install it from the browser on Android and iPhone. See the Download page for steps.',
   },
   {
     q: 'What if I forget my password?',
@@ -120,7 +123,7 @@ export default function Landing() {
             </div>
             <div>
               <strong>PC &amp; phone</strong>
-              <span>in the browser and on Google Play</span>
+              <span>{PLAY_URL ? 'in the browser and on Google Play' : 'in the browser, or installed from it'}</span>
             </div>
           </div>
         </section>
